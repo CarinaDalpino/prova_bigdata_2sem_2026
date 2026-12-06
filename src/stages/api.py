@@ -1,59 +1,116 @@
 from __future__ import annotations
 
+import csv
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
-from src.stages.pipeline import run_pipeline
+from src.io_utils import fmt_two_decimals
 
 
-def build_summary_payload(input_path: Path) -> dict[str, object]:
-    temp_out = Path("/tmp/mf_api_summary.json")
-    run_pipeline(input_path, temp_out)
-    data = json.loads(temp_out.read_text(encoding="utf-8"))
-    temp_out.unlink(missing_ok=True)
-    return data
+def _load_receita_por_categoria(path: Path) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            cat = str(row.get("category", "")).strip()
+            raw_rev = row.get("revenue")
+            if not cat or raw_rev is None or str(raw_rev).strip() == "":
+                continue
+            items.append({"category": cat, "revenue": fmt_two_decimals(float(raw_rev))})
+    items.sort(key=lambda x: x["category"])
+    return items
+
+
+def _load_top_categorias(path: Path) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            cat = str(row.get("category", "")).strip()
+            if not cat:
+                continue
+            rank_val = int(str(row["rank"]).strip())
+            rev_str = fmt_two_decimals(float(str(row["revenue"]).strip()))
+            pct_str = fmt_two_decimals(float(str(row["pct_share"]).strip()))
+            items.append(
+                {
+                    "category": cat,
+                    "revenue": rev_str,
+                    "rank": rank_val,
+                    "pct_share": pct_str,
+                }
+            )
+    items.sort(key=lambda x: int(x["rank"]))
+    return items
+
+
+def load_artifacts(input_dir: Path) -> dict[str, object]:
+    base = input_dir if input_dir.is_dir() else input_dir.parent
+    receita_list = _load_receita_por_categoria(base / "revenue_by_category.csv")
+    receita_map = {item["category"]: item for item in receita_list}
+    top_list = _load_top_categorias(base / "dashboard_dataset.csv")
+    resumo_data = json.loads((base / "pipeline_summary.json").read_text(encoding="utf-8"))
+    return {
+        "receita_list": receita_list,
+        "receita_map": receita_map,
+        "top_list": top_list,
+        "resumo": resumo_data,
+    }
 
 
 def run_api(input_path: Path, output_path: Path | None = None, port: int = 8000) -> None:
-    summary_data = build_summary_payload(input_path)
-    if output_path is not None:
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_text(
-            json.dumps(summary_data, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+    state = load_artifacts(input_path)
 
     class MercadoFacilHandler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            parsed = urlparse(self.path)
-            if parsed.path == "/health":
-                body = json.dumps({"status": "ok", "stage": "api"}).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-
-            if parsed.path in ("/", "/summary"):
-                body = json.dumps(
-                    summary_data, indent=2, ensure_ascii=False, sort_keys=True
-                ).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-                return
-
-            body = json.dumps({"error": "not_found"}).encode("utf-8")
-            self.send_response(404)
+        def _send_json(self, status_code: int, payload: object) -> None:
+            body = (
+                json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+            ).encode("utf-8")
+            self.send_response(status_code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def do_GET(self) -> None:
+            path = unquote(urlparse(self.path).path)
+            if path == "/health":
+                self._send_json(200, {"status": "ok"})
+                return
+            if path == "/receita-por-categoria":
+                self._send_json(200, state["receita_list"])
+                return
+            prefix = "/receita-por-categoria/"
+            if path.startswith(prefix):
+                categoria = path[len(prefix):]
+                receita_map: dict[str, dict[str, str]] = state["receita_map"]  # type: ignore[assignment]
+                if categoria and categoria in receita_map:
+                    self._send_json(200, receita_map[categoria])
+                else:
+                    self._send_json(404, {"erro": f"Categoria nao encontrada: {categoria}"})
+                return
+            if path == "/top-categorias":
+                self._send_json(200, state["top_list"])
+                return
+            if path == "/resumo":
+                self._send_json(200, state["resumo"])
+                return
+            self._send_json(404, {"erro": f"Caminho nao encontrado: {path}"})
+
+        def _handle_disallowed(self) -> None:
+            self._send_json(405, {"erro": f"Metodo nao permitido: {self.command}"})
+
+        def do_POST(self) -> None:
+            self._handle_disallowed()
+
+        def do_PUT(self) -> None:
+            self._handle_disallowed()
+
+        def do_DELETE(self) -> None:
+            self._handle_disallowed()
+
+        def do_PATCH(self) -> None:
+            self._handle_disallowed()
 
         def log_message(self, format: str, *args: object) -> None:
             return
