@@ -30,3 +30,7 @@ credentials
 *.key
 
 .DS_Store
+*:Zone.Identifier
+.tmp_out/
+.tmp_mf/
+.tmp_test_sql/
