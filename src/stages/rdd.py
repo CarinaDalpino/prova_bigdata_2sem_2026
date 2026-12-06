@@ -5,12 +5,35 @@ import os
 os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
 
 import json
-from collections import defaultdict
 from pathlib import Path
 
 from pyspark.sql import SparkSession
 
 from src.io_utils import fmt_two_decimals, write_csv
+
+
+def _parse_purchase_pair(line: str) -> tuple[int, float] | None:
+    stripped = line.strip()
+    if not stripped:
+        return None
+    try:
+        record = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(record, dict):
+        return None
+    if str(record.get("event_type", "")) != "purchase":
+        return None
+    raw_user_id = record.get("user_id")
+    raw_price = record.get("price")
+    if raw_user_id is None or raw_price is None:
+        return None
+    try:
+        user_id = int(raw_user_id)
+        price = float(raw_price)
+    except (TypeError, ValueError):
+        return None
+    return (user_id, price)
 
 
 def run_rdd(input_path: Path, output_path: Path) -> None:
@@ -26,42 +49,20 @@ def run_rdd(input_path: Path, output_path: Path) -> None:
     sc = spark.sparkContext
 
     try:
-        catalog_path = input_path.parent / "products.json"
-        catalog_docs = json.loads(catalog_path.read_text(encoding="utf-8"))
-        product_map: dict[int, tuple[str, float]] = {
-            int(item["product_id"]): (str(item["category"]), float(item["price"]))
-            for item in catalog_docs
-        }
-        broadcast_catalog = sc.broadcast(product_map)
-
-        raw_lines = sc.textFile(str(input_path))
-        purchase_pairs = (
-            raw_lines.map(lambda line: line.strip())
-            .filter(lambda line: bool(line))
-            .map(json.loads)
-            .filter(lambda ev: str(ev.get("event_type", "")) == "purchase")
-            .map(lambda ev: (int(ev["product_id"]), int(ev.get("quantity", 1))))
-            .mapPartitions(
-                lambda part: [
-                    (
-                        broadcast_catalog.value[pid][0],
-                        broadcast_catalog.value[pid][1] * qty,
-                    )
-                    for pid, qty in part
-                    if pid in broadcast_catalog.value
-                ]
-            )
+        parsed_rdd = (
+            sc.textFile(str(input_path))
+            .map(_parse_purchase_pair)
+            .filter(lambda item: item is not None)
         )
-
-        totals: dict[str, float] = defaultdict(float)
-        for category, amount in purchase_pairs.collect():
-            totals[category] += float(amount)
-
-        ordered = sorted(totals.items(), key=lambda pair: (-pair[1], pair[0]))
+        totals_sorted = (
+            parsed_rdd.reduceByKey(lambda a, b: a + b)
+            .sortBy(lambda kv: int(kv[0]), ascending=True)
+            .collect()
+        )
         rows = [
-            {"category": category, "revenue": fmt_two_decimals(revenue)}
-            for category, revenue in ordered
+            {"user_id": int(user_id), "revenue": fmt_two_decimals(total)}
+            for user_id, total in totals_sorted
         ]
-        write_csv(output_path, ["category", "revenue"], rows)
+        write_csv(output_path, ["user_id", "revenue"], rows)
     finally:
         spark.stop()
