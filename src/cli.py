@@ -1,0 +1,43 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from src.stages.nosql import run_nosql
+from src.stages.stream import run_stream
+from src.stages.wordcount import run_wordcount
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="src.cli")
+    parser.add_argument("--stage", required=True)
+    parser.add_argument("--input", required=True, type=Path)
+    parser.add_argument("--output", required=False, type=Path)
+    parser.add_argument("--port", required=False, type=int, default=8000)
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    stage = args.stage
+
+    if not args.input.exists():
+        print(f"Entrada inexistente: {args.input}", file=sys.stderr)
+        return 1
+
+    if stage == "wordcount":
+        run_wordcount(args.input, args.output)
+    elif stage == "stream":
+        run_stream(args.input, args.output)
+    elif stage == "nosql":
+        run_nosql(args.input, args.output)
+    else:
+        print(f"Estagio ainda nao implementado: {stage}", file=sys.stderr)
+        return 1
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

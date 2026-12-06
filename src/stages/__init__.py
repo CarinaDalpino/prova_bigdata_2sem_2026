@@ -1,0 +1,1 @@
+"""Estagios do pipeline MercadoFacil."""
