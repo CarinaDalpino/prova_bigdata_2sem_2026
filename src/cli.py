@@ -8,6 +8,7 @@ from src.stages.dw import run_dw
 from src.stages.ml import run_ml
 from src.stages.nlp import run_nlp
 from src.stages.nosql import run_nosql
+from src.stages.pipeline import run_pipeline
 from src.stages.rdd import run_rdd
 from src.stages.sql import run_sql
 from src.stages.stream import run_stream
@@ -50,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
         run_dw(args.input, args.output)
     elif stage == "viz":
         run_viz(args.input, args.output)
+    elif stage == "pipeline":
+        run_pipeline(args.input, args.output)
     else:
         print(f"Estagio ainda nao implementado: {stage}", file=sys.stderr)
         return 1
