@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 
 from src.stages.nosql import run_nosql
+from src.stages.rdd import run_rdd
+from src.stages.sql import run_sql
 from src.stages.stream import run_stream
 from src.stages.wordcount import run_wordcount
 
@@ -32,6 +34,10 @@ def main(argv: list[str] | None = None) -> int:
         run_stream(args.input, args.output)
     elif stage == "nosql":
         run_nosql(args.input, args.output)
+    elif stage == "rdd":
+        run_rdd(args.input, args.output)
+    elif stage == "sql":
+        run_sql(args.input, args.output)
     else:
         print(f"Estagio ainda nao implementado: {stage}", file=sys.stderr)
         return 1
