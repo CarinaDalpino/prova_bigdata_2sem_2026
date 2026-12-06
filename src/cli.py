@@ -4,6 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from src.stages.dw import run_dw
 from src.stages.ml import run_ml
 from src.stages.nlp import run_nlp
 from src.stages.nosql import run_nosql
@@ -44,6 +45,8 @@ def main(argv: list[str] | None = None) -> int:
         run_ml(args.input, args.output)
     elif stage == "nlp":
         run_nlp(args.input, args.output)
+    elif stage == "dw":
+        run_dw(args.input, args.output)
     else:
         print(f"Estagio ainda nao implementado: {stage}", file=sys.stderr)
         return 1
