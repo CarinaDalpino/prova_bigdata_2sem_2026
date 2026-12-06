@@ -4,6 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from src.stages.api import run_api
 from src.stages.dw import run_dw
 from src.stages.ml import run_ml
 from src.stages.nlp import run_nlp
@@ -53,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
         run_viz(args.input, args.output)
     elif stage == "pipeline":
         run_pipeline(args.input, args.output)
+    elif stage == "api":
+        run_api(args.input, args.output, port=args.port)
     else:
         print(f"Estagio ainda nao implementado: {stage}", file=sys.stderr)
         return 1
