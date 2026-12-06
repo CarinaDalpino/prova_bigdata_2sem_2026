@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 import shutil
 import tempfile
@@ -12,62 +13,71 @@ from src.stages.nlp import run_nlp
 from src.stages.nosql import run_nosql
 from src.stages.rdd import run_rdd
 from src.stages.sql import run_sql
+from src.stages.stream import run_stream
 from src.stages.viz import run_viz
 
 
+def _read_csv_rows(path: Path) -> list[dict[str, str]]:
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
 def run_pipeline(input_path: Path, output_path: Path) -> None:
+    raw_dir = input_path if input_path.is_dir() else input_path.parent
+    events_path = raw_dir / "events.jsonl"
+    products_path = raw_dir / "products.json"
+    features_path = raw_dir / "features.parquet"
+    reviews_path = raw_dir / "reviews.jsonl"
+
     tmp_dir = Path(tempfile.mkdtemp(prefix="mf_pipe_"))
     try:
-        catalog_path = input_path.parent / "products.json"
+        stream_out = tmp_dir / "stream.csv"
         nosql_out = tmp_dir / "nosql.json"
         rdd_out = tmp_dir / "rdd.csv"
-        sql_out = tmp_dir / "sql.json"
+        sql_out = tmp_dir / "sql.csv"
+        dw_out = tmp_dir / "dw.csv"
+        viz_out = tmp_dir / "viz.csv"
         ml_out = tmp_dir / "ml.json"
-        nlp_out = tmp_dir / "nlp.json"
-        dw_out = tmp_dir / "dw.json"
-        viz_out = tmp_dir / "viz.json"
+        nlp_out = tmp_dir / "nlp.csv"
 
-        if catalog_path.exists():
-            run_nosql(catalog_path, nosql_out)
-        run_rdd(input_path, rdd_out)
-        run_sql(input_path, sql_out)
-        run_ml(input_path, ml_out)
-        run_nlp(input_path, nlp_out)
-        run_dw(input_path, dw_out)
-        run_viz(input_path, viz_out)
+        run_stream(events_path, stream_out)
+        run_nosql(products_path, nosql_out)
+        run_rdd(events_path, rdd_out)
+        run_sql(events_path, sql_out)
+        run_dw(sql_out, dw_out)
+        run_viz(dw_out, viz_out)
+        run_ml(features_path, ml_out)
+        run_nlp(reviews_path, nlp_out)
+
+        event_counts = {
+            str(r["event_type"]): int(r["count"])
+            for r in _read_csv_rows(stream_out)
+        }
+        products_por_categoria = json.loads(nosql_out.read_text(encoding="utf-8"))
+        usuarios_com_receita = len(_read_csv_rows(rdd_out))
+
+        dw_rows = _read_csv_rows(dw_out)
+        dw_rows.sort(key=lambda r: int(r["rank"]))
+        categorias_ranqueadas = [str(r["category"]) for r in dw_rows]
+        top_category = categorias_ranqueadas[0] if categorias_ranqueadas else ""
+
+        ml_data = json.loads(ml_out.read_text(encoding="utf-8"))
+        ml_accuracy = float(ml_data["accuracy"])
+
+        sentiment_counts = {"neg": 0, "neu": 0, "pos": 0}
+        for r in _read_csv_rows(nlp_out):
+            label = str(r.get("sentiment", "")).strip()
+            if label in sentiment_counts:
+                sentiment_counts[label] += 1
 
         summary = {
-            "stages_executed": [
-                "nosql",
-                "rdd",
-                "sql",
-                "ml",
-                "nlp",
-                "dw",
-                "viz",
-            ],
-            "nosql": json.loads(nosql_out.read_text(encoding="utf-8")) if nosql_out.exists() else {},
-            "rdd_rows": [
-                line
-                for line in rdd_out.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ],
-            "sql": json.loads(sql_out.read_text(encoding="utf-8")),
-            "ml_summary": {
-                k: v
-                for k, v in json.loads(ml_out.read_text(encoding="utf-8")).items()
-                if k != "products"
-            },
-            "nlp_summary": {
-                k: v
-                for k, v in json.loads(nlp_out.read_text(encoding="utf-8")).items()
-                if k != "top_terms"
-            },
-            "dw_summary": {
-                "dim_products_count": json.loads(dw_out.read_text(encoding="utf-8"))["dim_products_count"],
-                "fact_category_performance": json.loads(dw_out.read_text(encoding="utf-8"))["fact_category_performance"],
-            },
-            "viz": json.loads(viz_out.read_text(encoding="utf-8")),
+            "event_counts": event_counts,
+            "products_por_categoria": products_por_categoria,
+            "usuarios_com_receita": usuarios_com_receita,
+            "categorias_ranqueadas": categorias_ranqueadas,
+            "top_category": top_category,
+            "ml_accuracy": ml_accuracy,
+            "sentiment_counts": sentiment_counts,
         }
         write_json_sorted(output_path, summary)
     finally:

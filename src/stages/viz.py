@@ -1,57 +1,35 @@
 from __future__ import annotations
 
-import json
-from collections import defaultdict
+import csv
 from pathlib import Path
 
-from src.io_utils import write_json_sorted
+from src.io_utils import fmt_two_decimals, write_csv
 
 
 def run_viz(input_path: Path, output_path: Path) -> None:
-    catalog_path = input_path.parent / "products.json"
-    catalog_docs = json.loads(catalog_path.read_text(encoding="utf-8"))
-    products_by_id: dict[int, dict[str, object]] = {
-        int(item["product_id"]): item for item in catalog_docs
-    }
-
-    event_totals: dict[str, int] = defaultdict(int)
-    category_revenue: dict[str, float] = defaultdict(float)
-
-    with input_path.open("r", encoding="utf-8") as fh:
-        for line in fh:
-            raw = line.strip()
-            if not raw:
+    records: list[tuple[str, float, int]] = []
+    with input_path.open("r", encoding="utf-8", newline="") as fh:
+        reader = csv.DictReader(fh)
+        for idx, row in enumerate(reader, start=1):
+            category = str(row.get("category", "")).strip()
+            raw_revenue = row.get("revenue")
+            if not category or raw_revenue is None or str(raw_revenue).strip() == "":
                 continue
-            ev = json.loads(raw)
-            etype = str(ev.get("event_type", ""))
-            pid = int(ev["product_id"])
-            event_totals[etype] += 1
+            revenue = float(raw_revenue)
+            raw_rank = row.get("rank")
+            rank = int(raw_rank) if raw_rank is not None and str(raw_rank).strip() != "" else idx
+            records.append((category, revenue, rank))
 
-            if etype == "purchase" and pid in products_by_id:
-                cat = str(products_by_id[pid]["category"])
-                category_revenue[cat] += float(products_by_id[pid]["price"])
+    records.sort(key=lambda item: (item[2], item[0]))
+    total_revenue = sum(item[1] for item in records)
 
-    total_rev = sum(category_revenue.values())
-    revenue_share_chart = [
+    rows = [
         {
-            "category": cat,
-            "revenue": round(rev, 2),
-            "share_pct": round((rev / total_rev) * 100.0, 2) if total_rev > 0 else 0.0,
+            "category": category,
+            "revenue": fmt_two_decimals(revenue),
+            "rank": rank,
+            "pct_share": fmt_two_decimals((revenue / total_revenue) * 100.0) if total_revenue > 0 else fmt_two_decimals(0.0),
         }
-        for cat, rev in sorted(
-            category_revenue.items(), key=lambda pair: (-pair[1], pair[0])
-        )
+        for category, revenue, rank in records
     ]
-
-    funnel_chart = [
-        {"stage": "view", "count": int(event_totals["view"])},
-        {"stage": "add_to_cart", "count": int(event_totals["add_to_cart"])},
-        {"stage": "purchase", "count": int(event_totals["purchase"])},
-    ]
-
-    payload = {
-        "total_revenue": round(total_rev, 2),
-        "funnel_chart": funnel_chart,
-        "revenue_share_chart": revenue_share_chart,
-    }
-    write_json_sorted(output_path, payload)
+    write_csv(output_path, ["category", "revenue", "rank", "pct_share"], rows)
