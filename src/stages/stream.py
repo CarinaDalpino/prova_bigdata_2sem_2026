@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import os
@@ -10,13 +11,28 @@ import tempfile
 from pathlib import Path
 
 from pyspark.sql import SparkSession
-from pyspark.sql import functions as F
+from pyspark.sql.types import (
+    StructType,
+    StructField,
+    StringType,
+    IntegerType,
+    LongType,
+    DecimalType,
+)
 
 from src.io_utils import write_csv
 
 
 def run_stream(input_path: Path, output_path: Path) -> None:
-    os.environ.setdefault("SPARK_LOCAL_IP", "127.0.0.1")
+    schema = StructType([
+        StructField("event_id", StringType(), True),
+        StructField("user_id", IntegerType(), True),
+        StructField("product_id", IntegerType(), True),
+        StructField("event_type", StringType(), True),
+        StructField("price", DecimalType(10, 2), True),
+        StructField("ts", LongType(), True),
+    ])
+
     spark = (
         SparkSession.builder.appName("MercadoFacilStream")
         .master("local[*]")
@@ -29,35 +45,81 @@ def run_stream(input_path: Path, output_path: Path) -> None:
 
     tmp_root = Path(tempfile.mkdtemp(prefix="mf_stream_"))
     stream_in = tmp_root / "in"
+    checkpoint_dir = tmp_root / "checkpoint"
     stream_in.mkdir(parents=True, exist_ok=True)
 
     try:
+        batch_size = 5
+        batch_lines = []
+        file_idx = 0
+
         with input_path.open("r", encoding="utf-8") as fh:
-            batch_idx = 0
             for line in fh:
                 raw = line.strip()
                 if not raw:
                     continue
-                record = json.loads(raw)
-                batch_dir = stream_in / f"batch_{batch_idx:06d}"
-                batch_dir.mkdir(parents=True, exist_ok=True)
-                (batch_dir / "event.json").write_text(
-                    json.dumps({"event_type": str(record["event_type"])}) + "\n",
-                    encoding="utf-8",
-                )
-                batch_idx += 1
 
-        events_df = spark.read.option("recursiveFileLookup", "true").json(str(stream_in))
-        aggregated_df = (
-            events_df.groupBy("event_type")
-            .agg(F.count("*").alias("count"))
-            .orderBy(F.col("event_type").asc())
+                json.loads(raw)
+                batch_lines.append(raw)
+
+                if len(batch_lines) >= batch_size:
+                    batch_file = stream_in / f"events_{file_idx:06d}.json"
+                    batch_file.write_text(
+                        "\n".join(batch_lines) + "\n",
+                        encoding="utf-8",
+                    )
+                    batch_lines.clear()
+                    file_idx += 1
+
+        if batch_lines:
+            batch_file = stream_in / f"events_{file_idx:06d}.json"
+            batch_file.write_text(
+                "\n".join(batch_lines) + "\n",
+                encoding="utf-8",
+            )
+
+        events_df = (
+            spark.readStream
+            .schema(schema)
+            .option("maxFilesPerTrigger", 10)
+            .json(str(stream_in))
         )
+
+        aggregated_df = (
+            events_df
+            .groupBy("event_type")
+            .count()
+        )
+
+        query = (
+            aggregated_df.writeStream
+            .format("memory")
+            .queryName("event_counts")
+            .outputMode("complete")
+            .option("checkpointLocation", str(checkpoint_dir))
+            .trigger(availableNow=True)
+            .start()
+        )
+
+        query.awaitTermination()
+        print(f"Micro-lotes processados: {len(query.recentProgress)}")
+
+        result_df = spark.sql("""
+            SELECT event_type, count
+            FROM event_counts
+            ORDER BY event_type ASC
+        """)
+
         rows = [
-            {"event_type": str(r["event_type"]), "count": int(r["count"])}
-            for r in aggregated_df.collect()
+            {
+                "event_type": str(row["event_type"]),
+                "count": int(row["count"]),
+            }
+            for row in result_df.collect()
         ]
+
         write_csv(output_path, ["event_type", "count"], rows)
+
     finally:
         shutil.rmtree(tmp_root, ignore_errors=True)
         spark.stop()

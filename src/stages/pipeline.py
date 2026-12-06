@@ -43,7 +43,7 @@ def run_pipeline(input_path: Path, output_path: Path) -> None:
         run_stream(events_path, stream_out)
         run_nosql(products_path, nosql_out)
         run_rdd(events_path, rdd_out)
-        run_sql(events_path, sql_out)
+        run_sql(raw_dir, sql_out)
         run_dw(sql_out, dw_out)
         run_viz(dw_out, viz_out)
         run_ml(features_path, ml_out)

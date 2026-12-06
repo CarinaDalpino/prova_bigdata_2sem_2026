@@ -54,7 +54,7 @@ def run_sql(input_path: Path, output_path: Path) -> None:
               AND e.price IS NOT NULL
               AND p.category IS NOT NULL
             GROUP BY p.category
-            ORDER BY ROUND(SUM(CAST(e.price AS DOUBLE)), 2) DESC, p.category ASC
+            ORDER BY p.category ASC
             """
         )
 
