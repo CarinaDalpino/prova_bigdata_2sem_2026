@@ -4,7 +4,6 @@ import os
 
 os.environ["SPARK_LOCAL_IP"] = "127.0.0.1"
 
-import json
 from pathlib import Path
 
 from pyspark.sql import SparkSession
@@ -19,47 +18,52 @@ def run_sql(input_path: Path, output_path: Path) -> None:
         .master("local[*]")
         .config("spark.driver.host", "127.0.0.1")
         .config("spark.driver.bindAddress", "127.0.0.1")
+        .config("spark.jars.ivy", "/tmp/.ivy2")
         .getOrCreate()
     )
     spark.sparkContext.setLogLevel("ERROR")
 
     try:
-        base_dir = input_path.parent if input_path.is_file() else input_path
-        events_file = input_path if input_path.is_file() else base_dir / "events.jsonl"
-        catalog_path = base_dir / "products.json"
+        if not input_path.exists() or not input_path.is_dir():
+            raise FileNotFoundError(f"Diretorio de entrada invalido: {input_path}")
+        base_dir = input_path
+        events_parquet = base_dir / "events.parquet"
+        products_parquet = base_dir / "products.parquet"
 
-        events_rows = [
-            json.loads(line)
-            for line in events_file.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        products_rows = json.loads(catalog_path.read_text(encoding="utf-8"))
+        if not events_parquet.exists() or not products_parquet.exists():
+            raise FileNotFoundError(
+                f"Arquivos Parquet obrigatorios nao encontrados em {base_dir}: "
+                f"events.parquet={events_parquet.exists()}, products.parquet={products_parquet.exists()}"
+            )
 
-        events_df = spark.createDataFrame(events_rows)
-        products_df = spark.createDataFrame(products_rows)
+        events_df = spark.read.parquet(str(events_parquet))
+        products_df = spark.read.parquet(str(products_parquet))
 
         events_df.createOrReplaceTempView("events")
         products_df.createOrReplaceTempView("products")
 
-        cat_rows = spark.sql(
+        agg_df = spark.sql(
             """
             SELECT
                 p.category AS category,
-                SUM(CAST(e.price AS DOUBLE)) AS revenue
+                SUM(CAST(e.price AS DOUBLE)) AS total_revenue
             FROM events e
-            JOIN products p ON CAST(e.product_id AS BIGINT) = CAST(p.product_id AS BIGINT)
+            INNER JOIN products p
+                ON CAST(e.product_id AS LONG) = CAST(p.product_id AS LONG)
             WHERE e.event_type = 'purchase'
+              AND e.price IS NOT NULL
+              AND p.category IS NOT NULL
             GROUP BY p.category
-            ORDER BY revenue DESC, category ASC
+            ORDER BY ROUND(SUM(CAST(e.price AS DOUBLE)), 2) DESC, p.category ASC
             """
-        ).collect()
+        )
 
         rows = [
             {
-                "category": str(r["category"]),
-                "revenue": fmt_two_decimals(float(r["revenue"] or 0.0)),
+                "category": str(row["category"]),
+                "revenue": fmt_two_decimals(row["total_revenue"]),
             }
-            for r in cat_rows
+            for row in agg_df.collect()
         ]
         write_csv(output_path, ["category", "revenue"], rows)
     finally:
