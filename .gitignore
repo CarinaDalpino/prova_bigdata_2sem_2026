@@ -1,7 +1,6 @@
 # Python
 __pycache__/
 *.py[cod]
-.pytest_cache/
 venv/
 .venv/
 *.egg-info/
@@ -31,6 +30,5 @@ credentials
 
 .DS_Store
 *:Zone.Identifier
-.tmp_out/
-.tmp_mf/
-.tmp_test_sql/
+.tmp_*/
+.pytest_cache/

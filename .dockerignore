@@ -13,7 +13,7 @@ credentials
 *.key
 aws-lab/evidencias/
 aws-lab/infra/.terraform/
-*.tfstate
-*.tfstate.*
+**/*.tfstate
+**/*.tfstate.*
 aws-lab/data/
 docs/
