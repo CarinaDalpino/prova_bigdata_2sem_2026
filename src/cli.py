@@ -4,6 +4,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from src.stages.ml import run_ml
 from src.stages.nosql import run_nosql
 from src.stages.rdd import run_rdd
 from src.stages.sql import run_sql
@@ -38,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
         run_rdd(args.input, args.output)
     elif stage == "sql":
         run_sql(args.input, args.output)
+    elif stage == "ml":
+        run_ml(args.input, args.output)
     else:
         print(f"Estagio ainda nao implementado: {stage}", file=sys.stderr)
         return 1
