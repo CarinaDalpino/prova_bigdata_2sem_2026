@@ -1,0 +1,201 @@
+{
+  "type": "excalidraw",
+  "version": 2,
+  "source": "https://excalidraw.com",
+  "elements": [
+    {
+      "id": "z1", "type": "rectangle", "x": 40, "y": 60, "width": 260, "height": 470,
+      "strokeColor": "#1971c2", "backgroundColor": "#e7f5ff", "fillStyle": "solid",
+      "strokeWidth": 2, "roughness": 0, "opacity": 100, "roundness": { "type": 3 }
+    },
+    {
+      "id": "t1", "type": "text", "x": 60, "y": 75, "width": 220, "height": 25,
+      "text": "1. ORIGEM (gerar_dados.py)", "fontSize": 16, "fontFamily": 1,
+      "textAlign": "left", "strokeColor": "#1864ab"
+    },
+    {
+      "id": "b1", "type": "rectangle", "x": 60, "y": 120, "width": 220, "height": 65,
+      "strokeColor": "#1971c2", "backgroundColor": "#ffffff", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "bt1", "type": "text", "x": 75, "y": 135, "width": 190, "height": 35,
+      "text": "events.jsonl / .parquet\n(60 amostra | 5M escala)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "b2", "type": "rectangle", "x": 60, "y": 200, "width": 220, "height": 65,
+      "strokeColor": "#1971c2", "backgroundColor": "#ffffff", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "bt2", "type": "text", "x": 75, "y": 215, "width": 190, "height": 35,
+      "text": "products.json / .parquet\n(10 amostra | 250k escala)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "b3", "type": "rectangle", "x": 60, "y": 280, "width": 220, "height": 65,
+      "strokeColor": "#1971c2", "backgroundColor": "#ffffff", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "bt3", "type": "text", "x": 75, "y": 295, "width": 190, "height": 35,
+      "text": "reviews.jsonl\n(15 amostra | 1.25M escala)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "b4", "type": "rectangle", "x": 60, "y": 360, "width": 220, "height": 65,
+      "strokeColor": "#1971c2", "backgroundColor": "#ffffff", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "bt4", "type": "text", "x": 75, "y": 375, "width": 190, "height": 35,
+      "text": "titles.txt\n(Títulos do catálogo)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "b5", "type": "rectangle", "x": 60, "y": 440, "width": 220, "height": 65,
+      "strokeColor": "#1971c2", "backgroundColor": "#ffffff", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "bt5", "type": "text", "x": 75, "y": 455, "width": 190, "height": 35,
+      "text": "features.parquet\n(price, price_ratio, bucket)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "z2", "type": "rectangle", "x": 360, "y": 60, "width": 440, "height": 470,
+      "strokeColor": "#2f9e44", "backgroundColor": "#ebfbee", "fillStyle": "solid",
+      "strokeWidth": 2, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "t2", "type": "text", "x": 380, "y": 75, "width": 400, "height": 25,
+      "text": "2. AMBIENTE LOCAL (Docker — ./run.sh)", "fontSize": 16, "fontFamily": 1,
+      "textAlign": "left", "strokeColor": "#2b8a3e"
+    },
+    {
+      "id": "l1", "type": "rectangle", "x": 380, "y": 120, "width": 190, "height": 180,
+      "strokeColor": "#2f9e44", "backgroundColor": "#ffffff", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "lt1", "type": "text", "x": 390, "y": 135, "width": 170, "height": 150,
+      "text": "Estágios de Engenharia:\n• wordcount (MapReduce)\n• stream (Streaming)\n• nosql (Catálogo)\n• rdd (Spark RDD)\n• sql (Spark SQL)", "fontSize": 13, "fontFamily": 1, "textAlign": "left", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "l2", "type": "rectangle", "x": 380, "y": 325, "width": 190, "height": 180,
+      "strokeColor": "#2f9e44", "backgroundColor": "#ffffff", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "lt2", "type": "text", "x": 390, "y": 345, "width": 170, "height": 140,
+      "text": "Análise e Agregação:\n• ml (DecisionTree)\n• nlp (Léxico reviews)\n• dw (Top 5 categorias)\n• viz (pct_share)", "fontSize": 13, "fontFamily": 1, "textAlign": "left", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "l3", "type": "rectangle", "x": 605, "y": 160, "width": 180, "height": 130,
+      "strokeColor": "#2f9e44", "backgroundColor": "#d3f9d8", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "lt3", "type": "text", "x": 612, "y": 185, "width": 165, "height": 80,
+      "text": "pipeline\n(Orquestra tudo ->\npipeline_summary.json)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "l4", "type": "rectangle", "x": 605, "y": 325, "width": 180, "height": 150,
+      "strokeColor": "#f08c00", "backgroundColor": "#fff9db", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "lt4", "type": "text", "x": 612, "y": 345, "width": 165, "height": 110,
+      "text": "api (HTTP :8000)\nGET /health\nGET /receita-por-categoria\nGET /top-categorias\nGET /resumo", "fontSize": 12, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "z3", "type": "rectangle", "x": 860, "y": 60, "width": 290, "height": 470,
+      "strokeColor": "#e8590c", "backgroundColor": "#fff4e6", "fillStyle": "solid",
+      "strokeWidth": 2, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "t3", "type": "text", "x": 880, "y": 75, "width": 250, "height": 25,
+      "text": "3. NUVEM AWS (us-east-1)", "fontSize": 16, "fontFamily": 1,
+      "textAlign": "left", "strokeColor": "#d9480f"
+    },
+    {
+      "id": "a1", "type": "rectangle", "x": 885, "y": 120, "width": 240, "height": 70,
+      "strokeColor": "#e8590c", "backgroundColor": "#ffffff", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "at1", "type": "text", "x": 895, "y": 135, "width": 220, "height": 40,
+      "text": "Amazon S3 — raw/\n(Dataset escala sem alteração)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "a2", "type": "rectangle", "x": 885, "y": 215, "width": 240, "height": 75,
+      "strokeColor": "#e8590c", "backgroundColor": "#ffe8cc", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "at2", "type": "text", "x": 895, "y": 230, "width": 220, "height": 45,
+      "text": "AWS Glue Job (PySpark 4.0)\n(Validação, deduplicação,\nregras de negócio)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "a3", "type": "rectangle", "x": 885, "y": 315, "width": 240, "height": 75,
+      "strokeColor": "#e8590c", "backgroundColor": "#ffffff", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "at3", "type": "text", "x": 895, "y": 330, "width": 220, "height": 45,
+      "text": "Amazon S3 — silver/\n+ quarentena/ (rejeitados)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "a4", "type": "rectangle", "x": 885, "y": 415, "width": 240, "height": 85,
+      "strokeColor": "#e8590c", "backgroundColor": "#fff3bf", "fillStyle": "solid",
+      "strokeWidth": 1, "roughness": 0, "roundness": { "type": 3 }
+    },
+    {
+      "id": "at4", "type": "text", "x": 895, "y": 430, "width": 220, "height": 55,
+      "text": "Amazon S3 — gold/\n-> Glue Crawler & Catalog\n-> Amazon Athena (SQL)", "fontSize": 13, "fontFamily": 1, "textAlign": "center", "strokeColor": "#1e1e1e"
+    },
+    {
+      "id": "arr_orig_local1", "type": "arrow", "x": 300, "y": 210, "width": 80, "height": 0,
+      "strokeColor": "#1971c2", "strokeWidth": 2, "roughness": 0,
+      "points": [[0, 0], [80, 0]], "endArrowhead": "arrow"
+    },
+    {
+      "id": "arr_orig_local2", "type": "arrow", "x": 300, "y": 415, "width": 80, "height": 0,
+      "strokeColor": "#1971c2", "strokeWidth": 2, "roughness": 0,
+      "points": [[0, 0], [80, 0]], "endArrowhead": "arrow"
+    },
+    {
+      "id": "arr_eng_pipe", "type": "arrow", "x": 570, "y": 225, "width": 35, "height": 0,
+      "strokeColor": "#2f9e44", "strokeWidth": 2, "roughness": 0,
+      "points": [[0, 0], [35, 0]], "endArrowhead": "arrow"
+    },
+    {
+      "id": "arr_ana_pipe", "type": "arrow", "x": 570, "y": 350, "width": 35, "height": -90,
+      "strokeColor": "#2f9e44", "strokeWidth": 2, "roughness": 0,
+      "points": [[0, 0], [35, -90]], "endArrowhead": "arrow"
+    },
+    {
+      "id": "arr_pipe_api", "type": "arrow", "x": 695, "y": 290, "width": 0, "height": 35,
+      "strokeColor": "#f08c00", "strokeWidth": 2, "roughness": 0,
+      "points": [[0, 0], [0, 35]], "endArrowhead": "arrow"
+    },
+    {
+      "id": "arr_orig_aws", "type": "arrow", "x": 170, "y": 60, "width": 835, "height": -30,
+      "strokeColor": "#e8590c", "strokeWidth": 2, "strokeStyle": "dashed", "roughness": 0,
+      "points": [[0, 0], [0, -30], [835, -30], [835, 60]], "endArrowhead": "arrow"
+    },
+    {
+      "id": "arr_aws_1_2", "type": "arrow", "x": 1005, "y": 190, "width": 0, "height": 25,
+      "strokeColor": "#e8590c", "strokeWidth": 2, "roughness": 0,
+      "points": [[0, 0], [0, 25]], "endArrowhead": "arrow"
+    },
+    {
+      "id": "arr_aws_2_3", "type": "arrow", "x": 1005, "y": 290, "width": 0, "height": 25,
+      "strokeColor": "#e8590c", "strokeWidth": 2, "roughness": 0,
+      "points": [[0, 0], [0, 25]], "endArrowhead": "arrow"
+    },
+    {
+      "id": "arr_aws_3_4", "type": "arrow", "x": 1005, "y": 390, "width": 0, "height": 25,
+      "strokeColor": "#e8590c", "strokeWidth": 2, "roughness": 0,
+      "points": [[0, 0], [0, 25]], "endArrowhead": "arrow"
+    }
+  ],
+  "appState": { "viewBackgroundColor": "#ffffff" },
+  "files": {}
+}
