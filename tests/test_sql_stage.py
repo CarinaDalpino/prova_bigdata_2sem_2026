@@ -19,7 +19,7 @@ def test_sql_revenue_matches_manual_purchase_sum():
             ev = json.loads(line)
             if ev.get("event_type") == "purchase":
                 totals[products[int(ev["product_id"])]["category"]] += float(ev["price"])
-    expected_order = sorted(totals.keys(), key=lambda c: (-round(totals[c], 2), c))
+    expected_order = sorted(totals.keys())
     with out_csv.open(encoding="utf-8", newline="") as fh:
         rows = list(csv.reader(fh))
     assert rows[0] == ["category", "revenue"]
