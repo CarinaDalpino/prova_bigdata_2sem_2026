@@ -1,20 +1,44 @@
 # Decisões técnicas
 
+## Entrada do ambiente
+
+- **Problema:** Ao executar o container com `--user "$(id -u):$(id -g)"`, o Hadoop, utilizado pelo Spark, não conseguiu identificar o nome associado ao UID do usuário. Como esse UID não possuía uma entrada correspondente em `/etc/passwd` dentro da imagem, a identificação retornou `null` e a execução falhou.
+- **Escolha:** Manter a execução do container como `root`, comportamento padrão do Docker quando `--user` não é informado. O `run.sh` utiliza essa configuração e os testes automatizados foram executados com sucesso dessa forma. O `Dockerfile` também define `HOME=/tmp`, `SPARK_LOCAL_HOSTNAME=127.0.0.1` e os diretórios temporários do Ivy para o ambiente Spark.
+- **Alternativas consideradas:** Executar com o UID/GID do usuário do host ou definir `HADOOP_USER_NAME`. A execução com `--user` apresentou falha de identificação do usuário; `HADOOP_USER_NAME` não foi adotada como solução validada.
+- **Limitações e riscos:** A execução como `root` resolve a identificação do usuário nesse ambiente, mas arquivos gerados pelo container podem ficar com propriedade de root no host. Em outro ambiente, seria possível configurar um usuário com UID conhecido na imagem ou ajustar o entrypoint para cadastrar o UID utilizado.
+- **Validação da execução:** A suíte automatizada foi executada no container sem `--user`, com os quatro testes aprovados. A execução com `--user "$(id -u):$(id -g)"` apresentou falha porque o Hadoop não encontrou um nome para o UID dentro do container.
+
 ## wordcount
-- **Problema:** Contabilizar frequências de termos/chaves nos eventos e registros da MercadoFacil de forma reprodutível, evidenciando as fases clássicas de processamento distribuído.
-- **Escolha:** Decomposição explícita em três etapas (`map_stage`, `shuffle_sort_stage` e `reduce_stage`) com persistência determinística via `io_utils` (`write_csv` e `write_json_sorted`) e validação por teste unitário (`tests/test_wordcount_stages.py`).
-- **Alternativas consideradas:** Contagem direta em um único laço ou agregação em memória sem ordenação explícita do estágio de shuffle.
-- **Por que a escolha:** Separar `map`, `shuffle/sort` e `reduce` torna o fluxo auditável e testável isoladamente (validado em `tests/test_wordcount_stages.py`), enquanto a ordenação determinística evita saídas instáveis entre execuções.
-- **Limitações e riscos:** O agrupamento e a ordenação em memória podem pressionar a heap em volumes muito maiores ou com chaves altamente enviesadas (`skew`).
-- **O que mudaria em outro cenário:** Se o volume exceder a memória de um único processo ou exigir execução distribuída contínua, eu migraria o `shuffle_sort_stage` para operações particionadas em Spark/cluster.
+
+- **Problema:** Contabilizar as ocorrências das palavras presentes em `data/amostra/titles.txt`, gerando um CSV com a frequência de cada palavra. A amostra utilizada possui 10 linhas, 30 palavras e 14 palavras distintas.
+
+- **Escolha:** Implementar três etapas em Python em `src/stages/wordcount.py`: `map_stage` separa cada linha por espaços em branco e emite pares `(palavra, 1)` sem alterar maiúsculas e minúsculas; `shuffle_sort_stage` agrupa as ocorrências por palavra e ordena as chaves; `reduce_stage` soma as ocorrências e ordena o resultado por frequência decrescente e palavra crescente. A saída é gravada em CSV com as colunas `word,count`, utilizando `write_csv`.
+
+- **Alternativas consideradas:** Utilizar `collections.Counter` diretamente, sem separar as fases Map, Shuffle/Sort e Reduce, ou converter todas as palavras para minúsculas, alterando a grafia original.
+
+- **Por que a escolha:** A separação das três etapas deixa explícita a lógica do MapReduce, facilita os testes individuais e respeita a regra de preservar a caixa das palavras e a ordenação determinística. Na amostra, `premium` e `umbrella` aparecem 4 vezes cada.
+
+- **Limitações e riscos:** O agrupamento e a ordenação são realizados em memória em um único processo Python. Em volumes muito maiores, o consumo de memória pode aumentar significativamente. A implementação local também não representa a distribuição física dos dados em um cluster.
+
+- **O que mudaria em outro cenário:** Para processar grandes volumes, utilizaria operações distribuídas e particionadas em Spark ou Hadoop, evitando manter todos os pares e grupos na memória de um único processo.
+
+- **Validação da execução:** Executado `./run.sh wordcount --input data/amostra/titles.txt --output .tmp_out/wordcount/wordcount.csv`. Foram conferidos o cabeçalho `word,count`, a ordenação por frequência decrescente e a ordem alfabética crescente nos empates. O teste `tests/test_wordcount_stages.py` valida as etapas do processamento.
 
 ## stream
-- **Problema:** Processar eventos contínuos/em janelas da MercadoFacil mantendo consistência de esquema e evitando falhas por eventos malformados ou fora de ordem.
-- **Escolha:** Processamento em fluxo com Spark Structured Streaming / micro-lotes (conforme `src/stages/stream.py`), validando campos essenciais e tratando exceções de esquema/tempo de execução (conforme ajustes documentados em `docs/USO_DE_IA.md` e `docs/ia/erro no estágio stream do Spark.png`).
-- **Alternativas consideradas:** Reprocessamento em lote completo a cada chegada de novos eventos ou leitura bruta sem validação de esquema.
-- **Por que a escolha:** O processamento incremental reduz latência em relação a reprocessar todo o histórico e o tratamento explícito de esquema evita que um evento fora do padrão derrube o estágio inteiro.
-- **Limitações e riscos:** Eventos atrasados (`late data`) além da janela/watermark podem ser descartados ou exigir reprocessamento; checkpoints mal gerenciados podem causar reprocessamento duplicado.
-- **O que mudaria em outro cenário:** Em picos de ingestão contínua de alta taxa ou exigência estrita de `exactly-once` em produção, eu adicionaria broker particionado (ex.: Kafka/Kinesis) e checkpointing dedicado em armazenamento durável.
+
+- **Problema:** Processar os eventos de `events.jsonl` utilizando Structured Streaming e gerar a quantidade de registros por tipo de evento (`event_type`). A amostra contém 60 eventos, distribuídos entre `add_to_cart`, `purchase` e `view`.
+
+- **Escolha:** Utilizar `spark.readStream` sobre um diretório temporário de arquivos JSON, com schema explícito de seis campos: `event_id` (`StringType`), `user_id` (`IntegerType`), `product_id` (`IntegerType`), `event_type` (`StringType`), `price` (`DecimalType(10,2)`) e `ts` (`LongType`). O schema foi declarado para definir os tipos dos dados na leitura e evitar inferências automáticas. Embora a agregação utilize somente `event_type`, os outros campos fazem parte da estrutura dos eventos. A implementação utiliza `batch_size = 5`, gerando 12 arquivos para os 60 eventos da amostra. Com `maxFilesPerTrigger = 10`, o Spark processa até 10 arquivos por micro-lote: foram executados 2 micro-lotes, um com 10 arquivos e outro com 2. A consulta agrupa os registros por `event_type` e calcula `count()`.
+
+- **Modo de saída:** Utilizar `outputMode("complete")`, pois a agregação precisa disponibilizar a contagem total atualizada de cada tipo de evento. O modo `append` não atende diretamente a essa agregação sem uma condição que permita determinar quando os resultados estão finalizados. O modo `update` retornaria somente os grupos atualizados, enquanto o contrato exige a saída consolidada.
+
+- **Destino e encerramento:** Utilizar o sink `memory`, com o nome de consulta `event_counts`, para disponibilizar o resultado em uma tabela temporária consultável pelo Spark SQL. Esse destino facilita a validação local, mas mantém os dados na memória do driver e não oferece persistência. Utilizar `trigger(availableNow=True)` para processar os arquivos disponíveis e encerrar a consulta após concluir o processamento, com `awaitTermination()` para aguardar o término antes de consultar os resultados e gravar o CSV.
+
+- **Alternativas consideradas:** Utilizar `spark.read` para processamento em lote, Kafka como fonte contínua, `processAllAvailable()` para aguardar os dados disponíveis ou os modos `append` e `update`. Essas alternativas não foram escolhidas porque a implementação precisa demonstrar leitura em fluxo de arquivos locais e produzir uma contagem consolidada com encerramento controlado.
+
+- **Limitações e riscos:** O sink `memory` é adequado para testes pequenos, mas não para armazenamento persistente ou grandes volumes, pois mantém os resultados na memória do driver. O schema explícito depende da estrutura e dos tipos declarados; alterações incompatíveis nas fontes podem gerar valores nulos ou exigir atualização do schema. O `batch_size = 5` foi escolhido para a amostra de 60 eventos e para demonstrar dois micro-lotes. Em uma escala de 5 milhões de eventos, mantendo esse tamanho, seriam aproximadamente 1 milhão de arquivos e 100 mil micro-lotes de até 10 arquivos, causando excesso de operações de abertura e listagem de arquivos. Em produção, seria necessário aumentar o tamanho dos arquivos e dimensionar os lotes conforme o volume.
+
+- **Validação da execução:** Executado `./run.sh stream --input data/amostra/events.jsonl --output .tmp_test_stream/event_counts.csv`. A execução terminou com código de saída 0 e registrou 2 micro-lotes processados. O CSV apresentou o cabeçalho `event_type,count` e as contagens `add_to_cart = 14`, `purchase = 6` e `view = 40`, em ordem alfabética. A soma das contagens foi 60, igual ao número de linhas do arquivo original, e os valores foram conferidos por contagem manual com `grep -c`.
 
 ## NoSQL
 - **Problema:** Ler, normalizar e serializar documentos/catálogos semiestruturados da MercadoFacil sem perda de informação nem divergência entre leitura e escrita.
@@ -25,76 +49,116 @@
 - **O que mudaria em outro cenário:** Se a base NoSQL crescer para dezenas de milhões de documentos com consultas por chave/filtro de baixa latência, eu usaria um banco de documentos/chave-valor indexado em vez de arquivos locais.
 
 ## RDD
-- **Problema:** Executar transformações de baixo nível sobre os dados da MercadoFacil usando o modelo de coleções distribuídas imutáveis e avaliação preguiçosa (`lazy evaluation`) do Spark.
-- **Escolha:** Uso explícito de `SparkContext` / RDDs em `src/stages/rdd.py` rodando no ambiente conteinerizado (`mercadofacil-pipeline:latest` com OpenJDK 17 e PySpark, validado conforme `docs/ia/validacao-rdd-sql.png`).
-- **Alternativas consideradas:** Fazer todas as transformações apenas em Python puro ou apenas via DataFrame/SQL sem exercer a API de RDD.
-- **Por que a escolha:** A API de RDD permite controle fino de transformações (`map`, `filter`, `reduceByKey`) e particionamento, atendendo ao requisito de competência de programação distribuída em RDD.
-- **Limitações e riscos:** RDDs não carregam catalisador de otimização de esquema (`Catalyst`) nem `Tungsten` como DataFrames, podendo ser menos eficientes para consultas tabulares complexas.
-- **O que mudaria em outro cenário:** Para transformações tabulares estruturadas com joins e agregações SQL em grandes volumes, eu priorizaria DataFrames/Spark SQL e reservaria RDDs para parsing customizado não estruturado.
+
+- **Problema:** Calcular a receita total por usuário a partir dos eventos da MercadoFacil, considerando somente compras válidas.
+
+- **Escolha:** Utilizar a API RDD do PySpark em `src/stages/rdd.py`. Ler `events.jsonl` com `sc.textFile()`, interpretar os registros JSON, descartar linhas vazias, JSON inválido, registros que não sejam dicionários, eventos diferentes de `purchase` e registros sem `user_id` ou `price` válidos. Criar pares `(user_id, price)`, somar os valores por usuário com `reduceByKey()` e ordenar numericamente por `user_id` com `sortBy()`. Gravar o resultado em CSV com as colunas `user_id,revenue` e receita formatada com duas casas decimais. Na amostra, são considerados 6 eventos de compra, correspondentes a 6 usuários distintos.
+
+- **Alternativas consideradas:** Fazer a agregação manualmente com dicionários Python ou utilizar DataFrame/Spark SQL em vez da API RDD. Também seria possível cruzar os dados com o catálogo de produtos, mas essa operação não faz parte deste estágio.
+
+- **Por que a escolha:** O RDD permite demonstrar explicitamente as transformações `map`, `filter`, `reduceByKey` e `sortBy`, realizando a soma distribuída por usuário. A ordenação numérica evita que identificadores sejam organizados como texto, por exemplo, colocando `10` antes de `2`.
+
+- **Limitações e riscos:** A conversão de `user_id` para inteiro e de `price` para número exige validação dos dados de entrada. RDDs não utilizam as otimizações de esquema e plano de execução disponíveis em DataFrames, podendo ser menos eficientes em consultas tabulares complexas.
+
+- **O que mudaria em outro cenário:** Para análises com múltiplos relacionamentos, filtros e agregações tabulares, priorizaria DataFrames e Spark SQL. Manteria RDDs para transformações de baixo nível e parsing customizado.
+
+- **Validação da execução:** Executado `./run.sh rdd --input data/amostra/events.jsonl --output .tmp_out/rdd/revenue_by_user.csv`. Foram conferidos o cabeçalho `user_id,revenue`, a ordenação numérica crescente dos usuários e os valores de receita com duas casas decimais.
 
 ## SQL
-- **Problema:** Realizar consultas analíticas, agregações e cruzamentos tabulares sobre os dados da MercadoFacil de forma declarativa e padronizada.
-- **Escolha:** Consultas e transformações via Spark SQL / DataFrame SQL em `src/stages/sql.py`, com verificação explícita de colunas/esquema (incluindo correções de referência à coluna `quantity`, conforme `docs/ia/erro-spark-sql-coluna-quantity.png` e `docs/ia/validacao-rdd-sql.png`).
-- **Alternativas consideradas:** Agregar tudo manualmente em Python com loops e dicionários após `collect()`.
-- **Por que a escolha:** SQL expressa agregações e filtros com clareza e permite que o motor do Spark otimize o plano de execução sem trazer todos os dados para o driver.
-- **Limitações e riscos:** Nomes de colunas divergentes, tipos nulos ou casts implícitos incorretos causam falhas em tempo de execução se o esquema de entrada variar.
-- **O que mudaria em outro cenário:** Se o conjunto de dados exigisse concorrência multiusuário, índices e transações ACID frequentes, eu carregaria os resultados em um banco relacional ou data warehouse dedicado.
+
+- **Problema:** Calcular a receita por categoria dos produtos vendidos na MercadoFacil, relacionando os eventos de compra ao catálogo de produtos.
+
+- **Escolha:** Utilizar Spark SQL em `src/stages/sql.py`, recebendo como entrada um diretório que contém os dois arquivos obrigatórios, `events.parquet` e `products.parquet`, e lendo cada arquivo com `spark.read.parquet()`. Criar as visualizações temporárias `events` e `products`, realizar um `INNER JOIN` pelo campo `product_id` e considerar somente registros com `event_type = 'purchase'`, preço não nulo e categoria não nula. Calcular a receita por categoria com `SUM(CAST(e.price AS DOUBLE))`, ordenar por `category ASC` e gerar o CSV `category,revenue`, com duas casas decimais.
+
+- **Alternativas consideradas:** Realizar a agregação manualmente com loops e dicionários Python ou utilizar os arquivos JSON em vez das fontes Parquet.
+
+- **Por que a escolha:** O Spark SQL permite expressar o relacionamento entre eventos e produtos, aplicar filtros e calcular a receita de forma declarativa. A leitura Parquet utiliza diretamente os dados preparados para esse estágio, e o CSV gerado atende à entrada do estágio `dw`.
+
+- **Limitações e riscos:** O `INNER JOIN` descarta eventos de compra cujo `product_id` não tenha correspondência no catálogo. Registros com preço ou categoria nulos também são excluídos. Alterações nos nomes ou tipos das colunas podem exigir ajustes na consulta e nos casts.
+
+- **O que mudaria em outro cenário:** Para uma operação que precisasse auditar também os produtos sem correspondência no catálogo, avaliaria um `LEFT JOIN` com tratamento explícito das categorias desconhecidas. Em volumes maiores, avaliaria particionamento e estratégias de otimização do join.
+
+- **Validação da execução:** Executado `./run.sh sql --input data/amostra --output .tmp_test_sql/revenue_by_category.csv`. Foram conferidos o CSV gerado, com as colunas `category,revenue`, os valores de receita com duas casas decimais e a ordenação alfabética crescente por categoria. Também foi validada a leitura a partir de um diretório contendo somente os dois arquivos Parquet obrigatórios. Uma entrada inexistente foi rejeitada com código de saída `1`.
 
 ## ML
-- **Problema:** Gerar uma previsão supervisionada útil a partir dos dados da MercadoFacil usando um pipeline reproduzível e interpretável.
-- **Escolha:** Treinamento e inferência com `scikit-learn` (ex.: `LogisticRegression` em `src/stages/ml.py`) dentro da imagem `mercadofacil-pipeline:latest`, preparando features numéricas/categóricas e salvando métricas/saídas de forma determinística.
-- **Alternativas consideradas:** Modelos profundos/redes neurais complexas ou regras heurísticas fixas baseadas apenas em um limiar manual.
-- **Por que a escolha:** Modelos lineares/clássicos do `scikit-learn` treinam rápido em ambiente local/Docker, têm baixo custo computacional e permitem inspecionar pesos/coeficientes com facilidade.
-- **Limitações e riscos:** Desbalanceamento de classes, vazamento de dados (`data leakage`) ou `drift` na distribuição dos eventos da MercadoFacil degradam a precisão em novos lotes.
-- **O que mudaria em outro cenário:** Se houver relações fortemente não lineares e volume/features maiores, eu testaria modelos baseados em árvores (`GradientBoosting` / `RandomForest`) com validação temporal/estratificada rigorosa.
+
+- **Problema:** Treinar um modelo supervisionado para prever a conversão (`converteu`) a partir das características dos registros da MercadoFacil.
+
+- **Escolha:** Utilizar `scikit-learn` em `src/stages/ml.py`, lendo `features.parquet` com `pandas.read_parquet()`. As features utilizadas são `price`, `price_ratio` e `user_bucket`, e o alvo é `converteu`. Dividir os dados em treino e teste com `train_test_split(test_size=0.3, random_state=42, shuffle=True)`, treinar um `DecisionTreeClassifier(random_state=42)` e calcular a acurácia com `accuracy_score`. Salvar o resultado em `ml_metrics.json`, arredondado para quatro casas decimais.
+
+- **Alternativas consideradas:** Utilizar outros classificadores, como regressão logística, ou modelos mais complexos, como Random Forest. Também seria possível testar diferentes configurações da árvore.
+
+- **Por que a escolha:** A árvore de decisão tem execução simples, baixo custo computacional e permite analisar os critérios utilizados nas decisões do modelo. A semente aleatória fixa torna a divisão e o treinamento reproduzíveis.
+
+- **Limitações e riscos:** Uma árvore sem controle de profundidade pode sofrer sobreajuste (`overfitting`). O resultado depende da qualidade e representatividade dos dados, e a acurácia isolada não avalia todos os aspectos do desempenho do classificador.
+
+- **O que mudaria em outro cenário:** Em um cenário de produção, avaliaria validação cruzada, métricas adicionais como precisão, recall e F1-score, além de testar poda e controle da profundidade da árvore.
+
+- **Validação da execução:** Executado `./run.sh ml --input data/amostra/features.parquet --output .tmp_out/ml/ml_metrics.json`. A saída foi conferida e apresentou `accuracy: 0.9444`, equivalente a 94,44% de acurácia no conjunto de teste.
 
 ## NLP
-- **Problema:** Extrair sinais estruturados e frequências relevantes a partir de campos textuais presentes nos registros/eventos da MercadoFacil.
-- **Escolha:** Pré-processamento textual e extração de termos/tokens em `src/stages/nlp.py` (normalização de caixa/pontuação e contagem/análise de frequência determinística).
-- **Alternativas consideradas:** Usar modelos pré-treinados pesados de linguagem natural com download remoto de pesos.
-- **Por que a escolha:** Pipelines textuais leves e determinísticos funcionam sem acesso à rede (`--network none`), têm execução rápida e não dependem de baixar pesos externos durante a correção.
-- **Limitações e riscos:** Abreviações, gírias, erros ortográficos ou variações regionais no texto podem gerar tokens fragmentados ou perda semântica.
-- **O que mudaria em outro cenário:** Se o texto exigisse análise semântica profunda, detecção de intenção ou múltiplos idiomas em escala, eu usaria embeddings/modelos especializados em ambiente com artefatos pré-empacotados.
+
+- **Problema:** Contabilizar os tokens e classificar o sentimento das avaliações de clientes da MercadoFacil de forma determinística.
+
+- **Escolha:** Utilizar regras lexicais em `src/stages/nlp.py`, lendo `reviews.jsonl` linha a linha. O campo `text` é dividido por espaços com `split()`, e a quantidade de tokens é contabilizada. As palavras são convertidas para minúsculas e têm a pontuação das extremidades removida. Em seguida, são comparadas com os conjuntos fixos `POSITIVE_WORDS` e `NEGATIVE_WORDS`. A classificação é `pos` quando há mais ocorrências positivas, `neg` quando há mais ocorrências negativas e `neu` quando há empate. O resultado é ordenado por `review_id` e gravado em CSV com as colunas `review_id,tokens,sentiment`.
+
+- **Alternativas consideradas:** Utilizar modelos de linguagem pré-treinados, análise de sentimentos por aprendizado de máquina ou técnicas de processamento linguístico mais avançadas.
+
+- **Por que a escolha:** As listas fixas de palavras e as regras explícitas tornam o processamento simples, rápido, reproduzível e independente de downloads de modelos ou acesso à internet.
+
+- **Limitações e riscos:** A classificação é lexical e não compreende contexto, ironia ou negações compostas. A normalização não remove acentos, e palavras fora dos conjuntos definidos não são consideradas. A separação por espaços também não representa necessariamente uma tokenização linguística completa.
+
+- **O que mudaria em outro cenário:** Para avaliações reais em maior volume e com maior variedade de linguagem, utilizaria normalização textual mais completa e avaliaria um classificador supervisionado com dados rotulados.
+
+- **Validação da execução:** Executado `./run.sh nlp --input data/amostra/reviews.jsonl --output .tmp_out/nlp/sentiment.csv`. O CSV gerado contém 15 avaliações: 10 classificadas como `neg`, 3 como `neu` e 2 como `pos`. Foram conferidos o cabeçalho `review_id,tokens,sentiment`, a contagem de tokens e a ordenação crescente por `review_id`.
 
 ## DW
-- **Problema:** Estruturar os dados analíticos da MercadoFacil para consultas multidimensionais, filtragens por tempo/entidade e agregações históricas confiáveis.
-- **Escolha:** Modelagem dimensional em esquema estrela (`fact` e `dim_*`, detalhada em `docs/modelo-dimensional.md` e `docs/modelo-dimensional.sql`) com chaves e granularidade bem definidas.
-- **Alternativas consideradas:** Consultar tabelas transacionais normalizadas (`3NF`) ou arquivos brutos diretamente para cada pergunta analítica.
-- **Por que a escolha:** O modelo dimensional separa fatos mensuráveis de dimensões descritivas, simplificando joins e tornando consultas analíticas mais legíveis e previsíveis.
-- **Limitações e riscos:** Granularidade mal definida pode causar duplicação de métricas em joins; alterações tardias em atributos dimensionais exigem política clara (`SCD`).
-- **O que mudaria em outro cenário:** Se surgissem novas entidades ou requisitos de auditoria histórica linha a linha, eu revisaria a granularidade da tabela fato e aplicaria `SCD Type 2` nas dimensões afetadas.
+
+- **Problema:** Organizar as categorias por receita para disponibilizar um ranking reproduzível ao estágio de visualização.
+- **Escolha:** Ler `revenue_by_category.csv` com `csv.DictReader`, ignorar registros sem categoria ou receita, converter a receita para número, ordenar por receita decrescente e categoria crescente (`(-revenue, category)`), limitar às cinco primeiras categorias e atribuir `rank` a partir de `1`. O resultado é gravado em `category,revenue,rank`, com receita formatada em duas casas decimais.
+- **Alternativas consideradas:** Gerar o ranking diretamente dos eventos e produtos, sem reutilizar a saída do estágio SQL, ou não aplicar um limite de categorias.
+- **Por que a escolha:** Mantém o encadeamento `SQL -> DW -> visualização`, garante desempate determinístico e padroniza a apresentação dos valores.
+- **Limitações e riscos:** O estágio atual produz um ranking em CSV; não implementa tabelas fato e dimensões nem um esquema estrela. Registros com categoria vazia ou receita ausente são ignorados. O limite de cinco categorias pode ocultar outras categorias relevantes.
+- **O que mudaria em outro cenário:** Em um data warehouse de produção, implementaria tabelas fato e dimensões com granularidade definida, chaves substitutas e controle de histórico, além de avaliar particionamento e armazenamento colunar conforme o padrão das consultas.
+- **Validação da execução:** Executado `./run.sh dw --input .tmp_test_sql/revenue_by_category.csv --output .tmp_out/dw/top_categories.csv`. A entrada continha três categorias. O resultado foi `livros` (885.52, posição 1), `eletronicos` (679.58, posição 2) e `moda` (251.16, posição 3), com cabeçalho `category,revenue,rank`.
 
 ## visualização
-- **Problema:** Comunicar de forma visual e objetiva os principais padrões e métricas encontrados nos dados da MercadoFacil.
-- **Escolha:** Geração de gráficos estáticos em PNG salvos em `docs/img/` e descritos em `docs/visualizacao.md` (junto ao diagrama de arquitetura em `docs/img/arquitetura.png`), com títulos, eixos e legendas explícitos.
-- **Alternativas consideradas:** Apresentar apenas tabelas numéricas brutas no markdown ou depender de dashboards interativos externos.
-- **Por que a escolha:** Imagens PNG versionadas no repositório permanecem visíveis na correção offline/estática e permitem comparar categorias e distribuições de relance.
-- **Limitações e riscos:** Gráficos sem normalização ou com escalas truncadas podem distorcer a leitura; alterações nos dados exigem regerar as imagens.
-- **O que mudaria em outro cenário:** Para exploração contínua por áreas de negócio com filtros dinâmicos, eu conectaria as tabelas analíticas a uma ferramenta de BI.
+
+- **Problema:** Preparar os dados do ranking de receitas para análise comparativa e consumo por painéis e visualizações.
+- **Escolha:** Ler `top_categories.csv`, ignorar registros sem categoria ou receita, preservar o `rank` informado (ou usar a posição da linha quando estiver ausente), ordenar por `rank` crescente e categoria crescente. Calcular a participação percentual de cada categoria pela fórmula `(revenue / total_revenue) * 100`, considerando a soma das receitas recebidas do estágio DW. Gravar `category,revenue,rank,pct_share`, formatando receita e percentual com duas casas decimais.
+- **Alternativas consideradas:** Calcular a participação sobre todas as categorias da base original, sem limitar a entrada ao ranking do DW, ou apresentar a participação como fração decimal (`0.xx`) em vez de percentual (`0-100`).
+- **Por que a escolha:** Mantém o encadeamento `DW -> visualização`, permite comparar a participação das categorias selecionadas e produz um dataset padronizado para consumo posterior.
+- **Limitações e riscos:** A participação é calculada somente sobre as categorias recebidas do DW, que limita a entrada às cinco primeiras. O arredondamento independente de cada percentual pode fazer a soma exibida diferir de `100.00%`. Quando a receita total não é positiva, o código atribui `0.00` a todos os percentuais.
+- **O que mudaria em outro cenário:** Em produção, disponibilizaria o dataset em uma camada semântica ou ferramenta de BI, com gráficos de barras, participação acumulada (Pareto) e atualização agendada.
+- **Validação da execução:** Executado `./run.sh viz --input .tmp_out/dw/top_categories.csv --output .tmp_out/viz/dashboard_dataset.csv`. Foram geradas três categorias: `livros` (885.52; rank 1; 48.76%), `eletronicos` (679.58; rank 2; 37.42%) e `moda` (251.16; rank 3; 13.83%). A soma dos percentuais exibidos foi `100.01%`, devido ao arredondamento. Cabeçalho confirmado: `category,revenue,rank,pct_share`.
 
 ## pipeline integrado
-- **Problema:** Orquestrar os estágios do projeto de ponta a ponta de forma repetível, sem dependência de rede externa e com rastreabilidade de entradas e saídas.
-- **Escolha:** Execução orquestrada via `src/stages/pipeline.py` / CLI dentro da imagem Docker `mercadofacil-pipeline:latest`, padronizando I/O por meio de `io_utils` e isolando o ambiente com `--network none`.
-- **Alternativas consideradas:** Rodar cada script manualmente em ordens diferentes ou depender de pacotes baixados em tempo de execução.
-- **Por que a escolha:** A orquestração centralizada reduz erro humano na sequência dos estágios, e o contêiner isolado garante reprodutibilidade entre máquinas.
-- **Limitações e riscos:** Uma falha intermediária sem limpeza ou isolamento de diretório de saída pode deixar artefatos parciais; falta de isolamento de rede exige que todas as dependências estejam na imagem.
-- **O que mudaria em outro cenário:** Em produção com agendamentos frequentes e dependências entre jobs, eu usaria um orquestrador dedicado com retries, logs centralizados e alertas.
+
+- **Problema:** Orquestrar os estágios do projeto a partir dos dados brutos e consolidar as métricas em `pipeline_summary.json`, sem depender de arquivos intermediários previamente gerados.
+- **Escolha:** Executar, em sequência, `stream`, `nosql`, `rdd`, `sql`, `dw`, `viz`, `ml` e `nlp`, por meio de `src/stages/pipeline.py`. Os resultados intermediários são armazenados em um diretório temporário criado com `tempfile.mkdtemp()`. Ao final, as sete métricas são reunidas em um único dicionário e gravadas com `write_json_sorted()`. O bloco `finally` remove o diretório temporário, inclusive em caso de falha.
+- **Alternativas consideradas:** Executar cada estágio manualmente ou depender de arquivos intermediários preparados fora do pipeline.
+- **Por que a escolha:** A orquestração centralizada padroniza a sequência de execução, reduz etapas manuais e entrega um resumo único para consulta. A escrita com `write_json_sorted()` mantém as chaves ordenadas e a saída formatada.
+- **Limitações e riscos:** Os estágios Spark são executados em sequência, o que pode aumentar o tempo total em volumes maiores. Uma falha em qualquer estágio interrompe a geração do resumo final. O uso de diretório temporário evita manter os resultados intermediários após a execução.
+- **O que mudaria em outro cenário:** Em produção, avaliaria o compartilhamento de uma única `SparkSession` e um orquestrador dedicado, como Airflow ou Step Functions, com retries, logs centralizados e alertas.
+- **Validação da execução:** Executado `./run.sh pipeline --input data/amostra --output .tmp_out/pipeline/pipeline_summary.json`. A execução terminou com sucesso e gerou as sete chaves esperadas. Resultados conferidos: `event_counts` = 14 `add_to_cart`, 6 `purchase` e 40 `view`; `products_por_categoria` = 4 `eletronicos`, 3 `livros` e 3 `moda`; `usuarios_com_receita` = 6; `categorias_ranqueadas` = `livros`, `eletronicos`, `moda`; `top_category` = `livros`; `ml_accuracy` = `0.9444`; `sentiment_counts` = 10 `neg`, 3 `neu` e 2 `pos`.
 
 ## api
-- **Problema:** Expor os resultados e operações do pipeline/dados da MercadoFacil por meio de uma interface programática clara e testável.
-- **Escolha:** Módulo `src/stages/api.py` (documentado em `docs/api.md` e coberto por `tests/test_api.py`), integrando com os estágios do pipeline e retornando respostas estruturadas.
-- **Alternativas consideradas:** Expor apenas saída em linha de comando (CLI) ou leitura direta de arquivos internos sem camada de interface.
-- **Por que a escolha:** Uma camada de API desacopla o consumo dos resultados da execução interna do CLI e permite validar importação, rotas/funções e respostas em testes automatizados.
-- **Limitações e riscos:** Acoplamento na importação de módulos pesados (`pyspark` / `scikit-learn`) aumenta o tempo de startup e exige ambiente com essas dependências instaladas.
-- **O que mudaria em outro cenário:** Se a API fosse exposta a múltiplos clientes externos em produção, eu adicionaria autenticação, paginação, validação estrita de payload e servidor ASGI/WSGI dedicado.
+
+- **Problema:** Disponibilizar por HTTP os resultados consolidados do pipeline, permitindo consultas em modo somente leitura sem exigir que cada cliente leia diretamente os arquivos internos.
+- **Escolha:** Implementar `src/stages/api.py` com `ThreadingHTTPServer`, escutando em `0.0.0.0` e utilizando porta configurável por `--port` (padrão `8000`). Na inicialização, carregar em memória `revenue_by_category.csv`, `top_categories.csv`, `dashboard_dataset.csv` e `pipeline_summary.json`. Disponibilizar os endpoints `GET /health`, `GET /receita-por-categoria`, `GET /receita-por-categoria/{categoria}`, `GET /top-categorias` e `GET /resumo`. As respostas JSON utilizam UTF-8; caminhos inexistentes retornam `404` e métodos não permitidos retornam `405`.
+- **Alternativas consideradas:** Expor os resultados apenas pela CLI, recalcular o pipeline a cada requisição ou utilizar um framework web externo.
+- **Por que a escolha:** A leitura dos artefatos na inicialização evita recalcular os estágios a cada consulta. O servidor concorrente permite atender mais de uma requisição, enquanto a interface HTTP separa o consumo dos resultados da execução interna do pipeline.
+- **Limitações e riscos:** Como os arquivos são carregados na inicialização, alterações posteriores nos CSVs ou JSON não aparecem automaticamente: é necessário reiniciar o serviço. O `ThreadingHTTPServer` atende ao escopo acadêmico e de consulta local, mas não substitui uma infraestrutura de produção com autenticação, TLS e proxy reverso.
+- **O que mudaria em outro cenário:** Em produção, adicionaria autenticação, validação de parâmetros, observabilidade e atualização controlada dos artefatos, executando o serviço atrás de um reverse proxy ou load balancer.
+- **Validação da execução:** A documentação dos endpoints está em `docs/api.md`. Foi testada a execução de `./run.sh api` em porta local: `GET /health`, `GET /receita-por-categoria`, `GET /top-categorias` e `GET /resumo` retornaram `200`; uma rota inexistente retornou `404`; e uma requisição `POST` retornou `405`.
 
 ## Nuvem (AWS)
 
 ### Alternativa ao recurso bloqueado para criar o bucket
 - **Problema:** Criar o armazenamento de objetos na AWS quando a permissão direta de criação de bucket (`s3:CreateBucket`) ou recurso específico está bloqueada no ambiente/conta do laboratório.
-- **Escolha:** [preencher com o recurso/abordagem usada no lab, ex.: reutilizar bucket pré-provisionado/nomeado pelo laboratório ou configurar prefixos/políticas no bucket permitido via Terraform/AWS CLI].
+- **Escolha:** Provisionar o bucket S3 por meio de uma stack do AWS CloudFormation gerenciada pelo Terraform (`aws_cloudformation_stack`), em vez de utilizar diretamente o recurso `aws_s3_bucket`. Essa abordagem contorna a restrição de política SCP do Learner Lab identificada no projeto. O bucket é configurado com criptografia SSE-S3 (AES256) e bloqueio de acesso público.
 - **Alternativas consideradas:** Tentar contornar permissões manualmente ou interromper o provisionamento sem bucket configurado.
-- **Por que a escolha:** Reutilizar ou endereçar o bucket permitido mantém o fluxo de infraestrutura como código (`Terraform`) funcional dentro das restrições IAM do ambiente.
+- **Por que a escolha:** A stack do CloudFormation permite que o Terraform solicite o provisionamento do bucket por meio de outro serviço da AWS, contornando a restrição aplicada ao recurso nativo `aws_s3_bucket` no ambiente do laboratório e mantendo a infraestrutura declarada como código.
 - **Limitações e riscos:** Compartilhar um bucket existente exige prefixos bem isolados para evitar colisão de objetos ou permissões amplas demais.
 - **O que mudaria em outro cenário:** Com permissão IAM completa em conta própria, eu criaria buckets dedicados por ambiente (`dev`/`prod`) com versionamento, criptografia KMS e bloqueio de acesso público explícitos.
 
@@ -108,7 +172,7 @@
 
 ### Regras de validação da silver e tratamento dos rejeitados
 - **Problema:** Impedir que registros inválidos, nulos obrigatórios ou fora de formato contaminem as camadas analíticas (`silver` e `gold`).
-- **Escolha:** Aplicar regras explícitas documentadas em `aws-lab/REGRAS_SILVER.md` no job ETL, separando registros válidos (gravados em `silver`) dos registros inválidos/rejeitados (direcionados a um caminho/quarentena de rejeitados em vez de descartar silenciosamente ou abortar o lote inteiro).
+- **Escolha:** Aplicar regras explícitas documentadas em `aws-lab/REGRAS_SILVER.md`. Eventos inválidos e duplicados são direcionados à `quarentena/` com motivo de rejeição; eventos válidos são gravados na `silver/`. Produtos inválidos são filtrados e não são enviados à quarentena.
 - **Alternativas consideradas:** Descartar linhas inválidas silenciosamente ou interromper todo o job ao encontrar o primeiro registro inconsistente.
 - **Por que a escolha:** Isolar rejeitados preserva visibilidade sobre problemas na origem dos dados e permite que o restante do lote válido continue sendo processado.
 - **Limitações e riscos:** Regras permissivas demais deixam sujeira passar; regras rígidas demais podem enviar registros recuperáveis para quarentena.
@@ -116,7 +180,7 @@
 
 ### Escolha das tabelas gold
 - **Problema:** Disponibilizar visões prontas para perguntas de negócio e análise sobre a MercadoFacil sem recalcular agregações pesadas a cada consulta.
-- **Escolha:** Modelar tabelas `gold` agregadas por dimensões-chave do domínio (ex.: volume/receita/eventos por categoria, período e entidade, conforme o recorte do dataset `escala`).
+- **Escolha:** Gerar duas tabelas agregadas em Parquet: `gold/receita_por_categoria`, com quantidade de compras, receita total e ticket médio por categoria; e `gold/funil_por_categoria`, com quantidade de eventos, usuários únicos e valor bruto por categoria e tipo de evento.
 - **Alternativas consideradas:** Expor diretamente a camada `silver` granular para todas as consultas analíticas.
 - **Por que a escolha:** Tabelas `gold` pré-agregadas reduzem o volume de dados lido nas consultas e simplificam análises recorrentes.
 - **Limitações e riscos:** Agregações fixas limitam recortes não previstos na modelagem `gold` e exigem novo processamento se novas métricas forem solicitadas.
@@ -124,7 +188,7 @@
 
 ### Tipo e número de workers do job
 - **Problema:** Dimensionar a capacidade computacional do job ETL na nuvem para processar o volume da MercadoFacil com bom custo-benefício e sem estourar memória.
-- **Escolha:** [preencher com o tipo e quantidade exatos de workers configurados no seu job, ex.: `G.1X` com `2` workers / `N` executores].
+- **Escolha:** Definir no Terraform o tipo de worker `G.1X` e a quantidade de `2` workers como valores padrão (`glue_worker_type` e `glue_number_of_workers`), utilizados pelo recurso `aws_glue_job`. Essa configuração permite ajustar o dimensionamento por variáveis sem alterar a definição do job.
 - **Alternativas consideradas:** Usar quantidade excessiva de workers (custo maior que o ganho por overhead de coordenação/shuffle) ou apenas 1 worker em volume maior (risco de lentidão ou falta de memória).
 - **Por que a escolha:** O dimensionamento escolhido atende ao volume de teste/escala do laboratório com tempo de execução previsível e custo controlado.
 - **Limitações e riscos:** Particionamento desbalanceado (`skew`) ou arquivos pequenos demais podem subutilizar os workers mesmo aumentando a contagem.
@@ -138,218 +202,4 @@
 - **Limitações e riscos:** Particionar por coluna de altíssima cardinalidade cria milhares de arquivos pequenos (`small file problem`), prejudicando listagem e leitura.
 - **O que mudaria em outro cenário:** Se as consultas filtrassem majoritariamente por outro campo ou precisassem de atualizações frequentes, eu ajustaria as colunas de partição e compactaria os arquivos periodicamente.
 
-## Estágio `nlp`
-
-- **Problema:** Classificar o sentimento das avaliações de clientes em `reviews.jsonl` e contabilizar o número de tokens por avaliação de forma determinística e reproduzível.
-- **Escolha:** Tokenizar o campo `text` por separação em espaço em branco (`text.split()`), contabilizar ocorrências nos dois léxicos fixos do contrato (`POSITIVE_WORDS` e `NEGATIVE_WORDS`, normalizando caixa baixa), atribuir `pos` quando `pos > neg`, `neg` quando `neg > pos` e `neu` em caso de empate (inclusive `0` a `0`), ordenar por `review_id` crescente e gravar `review_id,tokens,sentiment`.
-- **Alternativas consideradas:** Usar regex `[a-z0-9]+` desconsiderando tokens separados por espaço, usar modelo pré-treinado externo (sem acesso à internet no container) ou contar frequência global de termos do catálogo.
-- **Por que a escolha:** O contrato define explicitamente a contagem de tokens por espaço em branco, as duas listas fechadas de palavras positivas e negativas e a regra de desempate `neu`, garantindo execução determinística e offline.
-- **Limitações e riscos:** Abordagem puramente lexical não captura negações compostas (ex.: "nao e ruim"), ironia, flexões de gênero/número fora da lista ou palavras acentuadas não normalizadas.
-- **O que mudaria em outro cenário:** Em produção com volume maior e variedade linguística, eu combinaria normalização morfológica/lematização ou um classificador supervisionado treinado sobre o histórico de `rating` e texto.
-- **Validação da execução:** Executado `./run.sh nlp --input data/amostra/reviews.jsonl --output .tmp_out/nlp/sentiment.csv`; conferidos cabeçalho `review_id,tokens,sentiment`, ordenação crescente por `review_id` e classes `pos`, `neg` e `neu`.
-
-## Estágio `ml`
-
-- **Problema:** Treinar e avaliar um modelo reproduzível de classificação de conversão (`converteu`) a partir de `features.parquet` e gravar `ml_metrics.json` com a acurácia no conjunto de teste.
-- **Escolha:** Selecionar as features `price`, `price_ratio` e `user_bucket` nessa ordem e o rótulo `converteu`, dividir com `train_test_split(..., test_size=0.3, random_state=42, shuffle=True)`, treinar `DecisionTreeClassifier(random_state=42)` e salvar `{"accuracy": round(float(accuracy_score(y_test, preds)), 4)}` em `ml_metrics.json`.
-- **Alternativas consideradas:** Usar `LogisticRegression` com `products.json`, avaliar em treino em vez de holdout de teste, ou incluir `event_type_idx` como feature.
-- **Por que a escolha:** Garante aderência estrita ao contrato de entrada, features, divisão, modelo, sementes aleatórias e arredondamento exigidos para reprodutibilidade.
-- **Limitações e riscos:** Árvores de decisão sem poda podem sobreajustar (`overfitting`) em amostras pequenas, e `event_type_idx` não pode ser usada por vazamento/relação direta com o evento de conversão.
-- **O que mudaria em outro cenário:** Em produção, eu avaliaria validação cruzada, métricas adicionais (`precision`, `recall`, `F1`, `ROC-AUC`) e controle de profundidade/regularização em bases maiores.
-- **Validação da execução:** Executado `./run.sh ml --input data/amostra/features.parquet --output .tmp_out/ml/ml_metrics.json`; conferido o formato `{"accuracy": <float>}` no arquivo gerado.
-
-## Estágio `ml`
-
-- **Problema:** Treinar e avaliar um modelo reproduzível de classificação de conversão (`converteu`) a partir de `features.parquet` e gravar `ml_metrics.json` com a acurácia no conjunto de teste.
-- **Escolha:** Selecionar as features `price`, `price_ratio` e `user_bucket` nessa ordem e o rótulo `converteu`, dividir com `train_test_split(..., test_size=0.3, random_state=42, shuffle=True)`, treinar `DecisionTreeClassifier(random_state=42)` e salvar `{"accuracy": round(float(accuracy_score(y_test, preds)), 4)}` em `ml_metrics.json`.
-- **Alternativas consideradas:** Usar `LogisticRegression` com `products.json`, avaliar em treino em vez de holdout de teste, ou incluir `event_type_idx` como feature.
-- **Por que a escolha:** Garante aderência estrita ao contrato de entrada, features, divisão, modelo, sementes aleatórias e arredondamento exigidos para reprodutibilidade.
-- **Limitações e riscos:** Árvores de decisão sem poda podem sobreajustar (`overfitting`) em amostras pequenas, e `event_type_idx` não pode ser usada por vazamento/relação direta com o evento de conversão.
-- **O que mudaria em outro cenário:** Em produção, eu avaliaria validação cruzada, métricas adicionais (`precision`, `recall`, `F1`, `ROC-AUC`) e controle de profundidade/regularização em bases maiores.
-- **Validação da execução:** Executado `./run.sh ml --input data/amostra/features.parquet --output .tmp_out/ml/ml_metrics.json`; conferido o formato `{"accuracy": 0.9444}` no arquivo gerado.
-
-## Estágio `dw`
-
-- **Problema:** Consolidar as categorias de maior receita a partir de `revenue_by_category.csv` em um ranking reproduzível para consumo analítico e de visualização (`top_categories.csv`).
-- **Escolha:** Ler `revenue_by_category.csv`, ordenar por receita decrescente e `category` crescente (`(-revenue, category)`), limitar às 5 maiores categorias, atribuir `rank` iniciando em `1`, formatar `revenue` com 2 casas decimais e gravar `category,revenue,rank` ordenado por `rank` crescente.
-- **Alternativas consideradas:** Gerar JSON complexo com dimensões e fatos a partir de `products.json` e `events.jsonl` em vez de consumir `revenue_by_category.csv`, ou desempatar por receita decrescente sem ordem alfabética fixa.
-- **Por que a escolha:** Respeita o encadeamento do pipeline (`sql` -> `dw` -> `viz`), garante desempate determinístico e mantém a formatação numérica padronizada.
-- **Limitações e riscos:** Se `revenue_by_category.csv` contiver valores nulos ou categorias vazias, registros inválidos são ignorados; em bases com muitas categorias, o limite de 5 oculta a cauda longa.
-- **O que mudaria em outro cenário:** Em um data warehouse de produção, eu materializaria tabelas dimensionais e de fatos no warehouse (com chaves substitutas, datas/partições e DDL versionado) em vez de depender apenas de CSVs locais.
-- **Validação da execução:** Executado `./run.sh dw --input .tmp_out/dw/revenue_by_category.csv --output .tmp_out/dw/top_categories.csv`; conferidos cabeçalho `category,revenue,rank`, `rank` iniciando em `1` e 2 casas decimais.
-
-## Estágio `dw`
-
-- **Problema:** Consolidar as categorias de maior receita a partir de `revenue_by_category.csv` em um ranking reproduzível para consumo analítico e de visualização (`top_categories.csv`).
-- **Escolha:** Ler `revenue_by_category.csv`, ordenar por receita decrescente e `category` crescente (`(-revenue, category)`), limitar às 5 maiores categorias, atribuir `rank` iniciando em `1`, formatar `revenue` com 2 casas decimais e gravar `category,revenue,rank` ordenado por `rank` crescente.
-- **Alternativas consideradas:** Gerar JSON complexo com dimensões e fatos a partir de `products.json` e `events.jsonl` em vez de consumir `revenue_by_category.csv`, ou desempatar por receita decrescente sem ordem alfabética fixa.
-- **Por que a escolha:** Respeita o encadeamento do pipeline (`sql` -> `dw` -> `viz`), garante desempate determinístico e mantém a formatação numérica padronizada.
-- **Limitações e riscos:** Se `revenue_by_category.csv` contiver valores nulos ou categorias vazias, registros inválidos são ignorados; em bases com muitas categorias, o limite de 5 oculta a cauda longa.
-- **O que mudaria em outro cenário:** Em um data warehouse de produção, eu materializaria tabelas dimensionais e de fatos no warehouse (com chaves substitutas, datas/partições e DDL versionado) em vez de depender apenas de CSVs locais.
-- **Validação da execução:** Executado `./run.sh dw --input .tmp_out/dw/revenue_by_category.csv --output .tmp_out/dw/top_categories.csv`; conferidos cabeçalho `category,revenue,rank`, `rank` iniciando em `1` e 2 casas decimais.
-
-## Estágio `viz`
-
-- **Problema:** Calcular a participação percentual de receita (`pct_share`) de cada categoria ranqueada para alimentar painéis e visualizações (`dashboard_dataset.csv`).
-- **Escolha:** Ler `top_categories.csv`, ordenar por `rank` crescente, calcular `(revenue / soma_das_revenue) * 100` e gravar `category,revenue,rank,pct_share` com `revenue` e `pct_share` em 2 casas decimais.
-- **Alternativas consideradas:** Calcular participação sobre todas as categorias fora do top 5 sem usar a entrada do estágio `dw`, ou usar fração decimal (`0.xx`) em vez de percentual (`0-100`).
-- **Por que a escolha:** Segue o encadeamento `dw` -> `viz` e aplica exatamente a fórmula e as casas decimais exigidas pelo contrato.
-- **Limitações e riscos:** Arredondamentos independentes por linha em 2 casas decimais podem fazer a soma exibida de `pct_share` diferir levemente de `100.00`; caso `total_revenue` seja zero, `pct_share` é `0.00`.
-- **O que mudaria em outro cenário:** Em produção, eu disponibilizaria o dataset em camada semântica/BI integrada a gráficos de barra e participação acumulada (`Pareto`) com atualização agendada.
-- **Validação da execução:** Executado `./run.sh viz --input .tmp_out/dw/top_categories.csv --output .tmp_out/viz/dashboard_dataset.csv`; conferidos cabeçalho `category,revenue,rank,pct_share`, ordenação por `rank` e 2 casas decimais.
-
-## Estágio `sql`
-
-- **Problema:** Calcular a receita por categoria a partir de `events.jsonl` e `products.json` usando Spark SQL.
-- **Escolha:** Registrar visualizações temporárias (`events` e `products`), executar agregação `SUM(p.price)` filtrando `event_type = 'purchase'` agrupado por `p.category` e gravar `category,revenue` com 2 casas decimais.
-- **Alternativas consideradas:** Agregar em memória com dicionários Python ou gerar JSON de métricas no lugar do CSV tabular exigido pelo estágio `dw`.
-- **Por que a escolha:** Atende ao requisito de Spark SQL e entrega o CSV esperado como entrada direta do estágio `dw`.
-- **Limitações e riscos:** Produtos ausentes no catálogo não entram no `INNER JOIN`; valores nulos são tratados com fallback para `0.0`.
-- **O que mudaria em outro cenário:** Em bases maiores, eu particionaria os dados de origem e faria `LEFT JOIN` com tratamento explícito de categoria desconhecida para auditoria.
-- **Validação da execução:** Executado como parte do pipeline em `data/amostra`, gerando `revenue_by_category.csv` com 2 casas decimais.
-
-## Estágio `pipeline`
-
-- **Problema:** Orquestrar os estágios do pipeline a partir do diretório bruto e consolidar `pipeline_summary.json` com as métricas exigidas.
-- **Escolha:** Executar internamente `stream`, `nosql`, `rdd`, `sql`, `dw`, `viz`, `ml` e `nlp` em diretório temporário e gravar `pipeline_summary.json` com as 7 chaves exatas (`event_counts`, `products_por_categoria`, `usuarios_com_receita`, `categorias_ranqueadas`, `top_category`, `ml_accuracy`, `sentiment_counts`).
-- **Alternativas consideradas:** Retornar apenas lista de estágios executados ou depender de arquivos pré-gerados fora do diretório de entrada.
-- **Por que a escolha:** Garante execução isolada, reprodutível e aderente ao contrato do `README.md`.
-- **Limitações e riscos:** Executa múltiplos jobs Spark em sequência dentro da mesma chamada, o que aumenta o tempo total em volumes maiores.
-- **O que mudaria em outro cenário:** Em produção, eu reutilizaria uma única `SparkSession` e orquestraria via Airflow/Step Functions com persistência intermediária.
-- **Validação da execução:** Executado `./run.sh pipeline --input data/amostra --output .tmp_out/pipeline/pipeline_summary.json` e conferidas as 7 chaves no JSON de saída.
-
-## Estágio `wordcount`
-
-- **Problema:** Contabilizar ocorrências de palavras em `titles.txt` seguindo o modelo distribuído MapReduce e o sistema de blocos do HDFS.
-- **Escolha:** Estruturar o processamento em três etapas explícitas em `src/stages/wordcount.py` (`map_stage`, `shuffle_sort_stage` e `reduce_stage`), separando tokens por espaço em branco (`split()`) sem alterar maiúsculas/minúsculas e ordenando por contagem decrescente e palavra crescente (`word,count`).
-- **Alternativas consideradas:** Contagem direta via `collections.Counter` sem separação explícita das fases Map, Shuffle/Sort e Reduce, ou normalização de caixa que alterasse a grafia original.
-- **Por que a escolha:** Torna explícitas as etapas clássicas do MapReduce no código e respeita a regra de preservação de caixa e ordenação.
-- **Limitações e riscos:** Execução local em processo único não simula partição física em múltiplos nós de DataNode/TaskTracker do HDFS.
-- **O que mudaria em outro cenário:** Em cluster Hadoop/Spark distribuído, eu executaria o job paralelizado em partições de blocos (ex.: 128 MB) com replicação (ex.: 3x) no armazenamento distribuído.
-- **Validação da execução:** Executado `./run.sh wordcount --input data/amostra/titles.txt --output .tmp_out/wordcount/wordcount.csv` e conferida a ordenação por frequência decrescente e ordem alfabética crescente em empates.
-
-## Estágio `api`
-
-- **Problema:** Disponibilizar via HTTP os artefatos consolidados do pipeline em modo somente leitura, com respostas JSON em UTF-8 e chaves ordenadas.
-- **Escolha:** Implementar serviço HTTP concorrente com `ThreadingHTTPServer` (`0.0.0.0`, porta configurável via `--port`, padrão `8000`), carregando na inicialização `revenue_by_category.csv`, `top_categories.csv`, `dashboard_dataset.csv` e `pipeline_summary.json` sem gravar arquivos em disco.
-- **Alternativas consideradas:** Recalcular o pipeline inteiro a cada requisição HTTP ou usar framework web externo não listado no ambiente.
-- **Por que a escolha:** Carregar os artefatos na inicialização garante respostas rápidas, leitura em memória e aderência estrita ao comportamento somente leitura sem dependência de rede ou AWS.
-- **Limitações e riscos:** Como os arquivos são lidos na inicialização, atualizações posteriores nos CSVs/JSON exigem reiniciar o serviço; o servidor HTTP padrão é adequado para consulta local/acadêmica e não substitui um servidor de produção com TLS/reverse proxy.
-- **O que mudaria em outro cenário:** Em produção, eu adicionaria recarga controlada/versionada de artefatos, autenticação, métricas e execução atrás de um reverse proxy/load balancer.
-- **Validação da execução:** Testado `./run.sh api` em porta local validando `GET /health` (`200`), `GET /receita-por-categoria` (`200`), `GET /top-categorias` (`200`), `GET /resumo` (`200`), rota inexistente (`404`) e método `POST` (`405`).
-
 ---
-
-# Consolidado de DECISOES.md (raiz)
-
-# Decisões Técnicas — Parte A
-
-## Estágio `rdd`
-
-- **Problema:** Executar a agregação de receita por usuário sobre os eventos da MercadoFacil usando a API de mais baixo nível do Spark (RDD), sem depender da API de DataFrames/SQL nem do catálogo de produtos.
-- **Escolha:** Ler exclusivamente `events.jsonl` via `sc.textFile(...)` em `src/stages/rdd.py`, filtrar registros inválidos e eventos com `event_type == "purchase"`, somar `price` por `user_id` usando `.reduceByKey(...)`, ordenar numericamente por `user_id` com `.sortBy(lambda kv: int(kv[0]), ascending=True)` e gravar `user_id,revenue` com `revenue` em 2 casas decimais.
-- **Alternativas consideradas:** Ler `products.json` com broadcast, agrupar por `category` em dicionário Python após `.collect()`, ou usar DataFrame/Spark SQL.
-- **Por que a escolha:** O contrato exige entrada única (`events.jsonl`), agrupamento por `user_id` apenas para usuários com compra, uso explícito da API de RDD e ordenação numérica crescente de `user_id` (evitando ordem alfabética como `"10"` antes de `"2"`).
-- **Limitações e riscos:** RDDs não utilizam otimizações automáticas de esquema (`Catalyst`/`Tungsten`) de DataFrames, e a conversão `int(user_id)`/`float(price)` exige filtrar registros malformados para evitar falhas na tarefa.
-- **O que mudaria em outro cenário:** Em cargas tabulares maiores com múltiplos joins e agregações analíticas complexas, eu priorizaria DataFrames/Spark SQL e reservaria RDDs para transformações de baixo nível e parsing customizado.
-- **Validação da execução:** Executado `./run.sh rdd --input data/amostra/events.jsonl --output .tmp_out/rdd/revenue_by_user.csv`; conferidos o cabeçalho `user_id,revenue`, a ordenação numérica crescente de `user_id` e os valores formatados com 2 casas decimais.
-
-## Estágio `nlp`
-
-- **Problema:** Classificar o sentimento das avaliações de clientes em `reviews.jsonl` e contabilizar o número de tokens por avaliação de forma determinística e reproduzível.
-- **Escolha:** Tokenizar o campo `text` por separação em espaço em branco (`text.split()`), contabilizar ocorrências nos dois léxicos fixos do contrato (`POSITIVE_WORDS` e `NEGATIVE_WORDS`, normalizando caixa baixa), atribuir `pos` quando `pos > neg`, `neg` quando `neg > pos` e `neu` em caso de empate (inclusive `0` a `0`), ordenar por `review_id` crescente e gravar `review_id,tokens,sentiment`.
-- **Alternativas consideradas:** Usar regex `[a-z0-9]+` desconsiderando tokens separados por espaço, usar modelo pré-treinado externo (sem acesso à internet no container) ou contar frequência global de termos do catálogo.
-- **Por que a escolha:** O contrato define explicitamente a contagem de tokens por espaço em branco, as duas listas fechadas de palavras positivas e negativas e a regra de desempate `neu`, garantindo execução determinística e offline.
-- **Limitações e riscos:** Abordagem puramente lexical não captura negações compostas (ex.: "nao e ruim"), ironia, flexões de gênero/número fora da lista ou palavras acentuadas não normalizadas.
-- **O que mudaria em outro cenário:** Em produção com volume maior e variedade linguística, eu combinaria normalização morfológica/lematização ou um classificador supervisionado treinado sobre o histórico de `rating` e texto.
-- **Validação da execução:** Executado `./run.sh nlp --input data/amostra/reviews.jsonl --output .tmp_out/nlp/sentiment.csv`; conferidos cabeçalho `review_id,tokens,sentiment`, ordenação crescente por `review_id` e classes `pos`, `neg` e `neu`.
-
-## Estágio `ml`
-
-- **Problema:** Treinar e avaliar um modelo reproduzível de classificação de conversão (`converteu`) a partir de `features.parquet` e gravar `ml_metrics.json` com a acurácia no conjunto de teste.
-- **Escolha:** Selecionar as features `price`, `price_ratio` e `user_bucket` nessa ordem e o rótulo `converteu`, dividir com `train_test_split(..., test_size=0.3, random_state=42, shuffle=True)`, treinar `DecisionTreeClassifier(random_state=42)` e salvar `{"accuracy": round(float(accuracy_score(y_test, preds)), 4)}` em `ml_metrics.json`.
-- **Alternativas consideradas:** Usar `LogisticRegression` com `products.json`, avaliar em treino em vez de holdout de teste, ou incluir `event_type_idx` como feature.
-- **Por que a escolha:** Garante aderência estrita ao contrato de entrada, features, divisão, modelo, sementes aleatórias e arredondamento exigidos para reprodutibilidade.
-- **Limitações e riscos:** Árvores de decisão sem poda podem sobreajustar (`overfitting`) em amostras pequenas, e `event_type_idx` não pode ser usada por vazamento/relação direta com o evento de conversão.
-- **O que mudaria em outro cenário:** Em produção, eu avaliaria validação cruzada, métricas adicionais (`precision`, `recall`, `F1`, `ROC-AUC`) e controle de profundidade/regularização em bases maiores.
-- **Validação da execução:** Executado `./run.sh ml --input data/amostra/features.parquet --output .tmp_out/ml/ml_metrics.json`; conferido o formato `{"accuracy": <float>}` no arquivo gerado.
-
-## Estágio `ml`
-
-- **Problema:** Treinar e avaliar um modelo reproduzível de classificação de conversão (`converteu`) a partir de `features.parquet` e gravar `ml_metrics.json` com a acurácia no conjunto de teste.
-- **Escolha:** Selecionar as features `price`, `price_ratio` e `user_bucket` nessa ordem e o rótulo `converteu`, dividir com `train_test_split(..., test_size=0.3, random_state=42, shuffle=True)`, treinar `DecisionTreeClassifier(random_state=42)` e salvar `{"accuracy": round(float(accuracy_score(y_test, preds)), 4)}` em `ml_metrics.json`.
-- **Alternativas consideradas:** Usar `LogisticRegression` com `products.json`, avaliar em treino em vez de holdout de teste, ou incluir `event_type_idx` como feature.
-- **Por que a escolha:** Garante aderência estrita ao contrato de entrada, features, divisão, modelo, sementes aleatórias e arredondamento exigidos para reprodutibilidade.
-- **Limitações e riscos:** Árvores de decisão sem poda podem sobreajustar (`overfitting`) em amostras pequenas, e `event_type_idx` não pode ser usada por vazamento/relação direta com o evento de conversão.
-- **O que mudaria em outro cenário:** Em produção, eu avaliaria validação cruzada, métricas adicionais (`precision`, `recall`, `F1`, `ROC-AUC`) e controle de profundidade/regularização em bases maiores.
-- **Validação da execução:** Executado `./run.sh ml --input data/amostra/features.parquet --output .tmp_out/ml/ml_metrics.json`; conferido o formato `{"accuracy": 0.9444}` no arquivo gerado.
-
-## Estágio `dw`
-
-- **Problema:** Consolidar as categorias de maior receita a partir de `revenue_by_category.csv` em um ranking reproduzível para consumo analítico e de visualização (`top_categories.csv`).
-- **Escolha:** Ler `revenue_by_category.csv`, ordenar por receita decrescente e `category` crescente (`(-revenue, category)`), limitar às 5 maiores categorias, atribuir `rank` iniciando em `1`, formatar `revenue` com 2 casas decimais e gravar `category,revenue,rank` ordenado por `rank` crescente.
-- **Alternativas consideradas:** Gerar JSON complexo com dimensões e fatos a partir de `products.json` e `events.jsonl` em vez de consumir `revenue_by_category.csv`, ou desempatar por receita decrescente sem ordem alfabética fixa.
-- **Por que a escolha:** Respeita o encadeamento do pipeline (`sql` -> `dw` -> `viz`), garante desempate determinístico e mantém a formatação numérica padronizada.
-- **Limitações e riscos:** Se `revenue_by_category.csv` contiver valores nulos ou categorias vazias, registros inválidos são ignorados; em bases com muitas categorias, o limite de 5 oculta a cauda longa.
-- **O que mudaria em outro cenário:** Em um data warehouse de produção, eu materializaria tabelas dimensionais e de fatos no warehouse (com chaves substitutas, datas/partições e DDL versionado) em vez de depender apenas de CSVs locais.
-- **Validação da execução:** Executado `./run.sh dw --input .tmp_out/dw/revenue_by_category.csv --output .tmp_out/dw/top_categories.csv`; conferidos cabeçalho `category,revenue,rank`, `rank` iniciando em `1` e 2 casas decimais.
-
-## Estágio `dw`
-
-- **Problema:** Consolidar as categorias de maior receita a partir de `revenue_by_category.csv` em um ranking reproduzível para consumo analítico e de visualização (`top_categories.csv`).
-- **Escolha:** Ler `revenue_by_category.csv`, ordenar por receita decrescente e `category` crescente (`(-revenue, category)`), limitar às 5 maiores categorias, atribuir `rank` iniciando em `1`, formatar `revenue` com 2 casas decimais e gravar `category,revenue,rank` ordenado por `rank` crescente.
-- **Alternativas consideradas:** Gerar JSON complexo com dimensões e fatos a partir de `products.json` e `events.jsonl` em vez de consumir `revenue_by_category.csv`, ou desempatar por receita decrescente sem ordem alfabética fixa.
-- **Por que a escolha:** Respeita o encadeamento do pipeline (`sql` -> `dw` -> `viz`), garante desempate determinístico e mantém a formatação numérica padronizada.
-- **Limitações e riscos:** Se `revenue_by_category.csv` contiver valores nulos ou categorias vazias, registros inválidos são ignorados; em bases com muitas categorias, o limite de 5 oculta a cauda longa.
-- **O que mudaria em outro cenário:** Em um data warehouse de produção, eu materializaria tabelas dimensionais e de fatos no warehouse (com chaves substitutas, datas/partições e DDL versionado) em vez de depender apenas de CSVs locais.
-- **Validação da execução:** Executado `./run.sh dw --input .tmp_out/dw/revenue_by_category.csv --output .tmp_out/dw/top_categories.csv`; conferidos cabeçalho `category,revenue,rank`, `rank` iniciando em `1` e 2 casas decimais.
-
-## Estágio `viz`
-
-- **Problema:** Calcular a participação percentual de receita (`pct_share`) de cada categoria ranqueada para alimentar painéis e visualizações (`dashboard_dataset.csv`).
-- **Escolha:** Ler `top_categories.csv`, ordenar por `rank` crescente, calcular `(revenue / soma_das_revenue) * 100` e gravar `category,revenue,rank,pct_share` com `revenue` e `pct_share` em 2 casas decimais.
-- **Alternativas consideradas:** Calcular participação sobre todas as categorias fora do top 5 sem usar a entrada do estágio `dw`, ou usar fração decimal (`0.xx`) em vez de percentual (`0-100`).
-- **Por que a escolha:** Segue o encadeamento `dw` -> `viz` e aplica exatamente a fórmula e as casas decimais exigidas pelo contrato.
-- **Limitações e riscos:** Arredondamentos independentes por linha em 2 casas decimais podem fazer a soma exibida de `pct_share` diferir levemente de `100.00`; caso `total_revenue` seja zero, `pct_share` é `0.00`.
-- **O que mudaria em outro cenário:** Em produção, eu disponibilizaria o dataset em camada semântica/BI integrada a gráficos de barra e participação acumulada (`Pareto`) com atualização agendada.
-- **Validação da execução:** Executado `./run.sh viz --input .tmp_out/dw/top_categories.csv --output .tmp_out/viz/dashboard_dataset.csv`; conferidos cabeçalho `category,revenue,rank,pct_share`, ordenação por `rank` e 2 casas decimais.
-
-## Estágio `sql`
-
-- **Problema:** Calcular a receita por categoria a partir de `events.jsonl` e `products.json` usando Spark SQL.
-- **Escolha:** Registrar visualizações temporárias (`events` e `products`), executar agregação `SUM(p.price)` filtrando `event_type = 'purchase'` agrupado por `p.category` e gravar `category,revenue` com 2 casas decimais.
-- **Alternativas consideradas:** Agregar em memória com dicionários Python ou gerar JSON de métricas no lugar do CSV tabular exigido pelo estágio `dw`.
-- **Por que a escolha:** Atende ao requisito de Spark SQL e entrega o CSV esperado como entrada direta do estágio `dw`.
-- **Limitações e riscos:** Produtos ausentes no catálogo não entram no `INNER JOIN`; valores nulos são tratados com fallback para `0.0`.
-- **O que mudaria em outro cenário:** Em bases maiores, eu particionaria os dados de origem e faria `LEFT JOIN` com tratamento explícito de categoria desconhecida para auditoria.
-- **Validação da execução:** Executado como parte do pipeline em `data/amostra`, gerando `revenue_by_category.csv` com 2 casas decimais.
-
-## Estágio `pipeline`
-
-- **Problema:** Orquestrar os estágios do pipeline a partir do diretório bruto e consolidar `pipeline_summary.json` com as métricas exigidas.
-- **Escolha:** Executar internamente `stream`, `nosql`, `rdd`, `sql`, `dw`, `viz`, `ml` e `nlp` em diretório temporário e gravar `pipeline_summary.json` com as 7 chaves exatas (`event_counts`, `products_por_categoria`, `usuarios_com_receita`, `categorias_ranqueadas`, `top_category`, `ml_accuracy`, `sentiment_counts`).
-- **Alternativas consideradas:** Retornar apenas lista de estágios executados ou depender de arquivos pré-gerados fora do diretório de entrada.
-- **Por que a escolha:** Garante execução isolada, reprodutível e aderente ao contrato do `README.md`.
-- **Limitações e riscos:** Executa múltiplos jobs Spark em sequência dentro da mesma chamada, o que aumenta o tempo total em volumes maiores.
-- **O que mudaria em outro cenário:** Em produção, eu reutilizaria uma única `SparkSession` e orquestraria via Airflow/Step Functions com persistência intermediária.
-- **Validação da execução:** Executado `./run.sh pipeline --input data/amostra --output .tmp_out/pipeline/pipeline_summary.json` e conferidas as 7 chaves no JSON de saída.
-
-## Estágio `wordcount`
-
-- **Problema:** Contabilizar ocorrências de palavras em `titles.txt` seguindo o modelo distribuído MapReduce e o sistema de blocos do HDFS.
-- **Escolha:** Estruturar o processamento em três etapas explícitas em `src/stages/wordcount.py` (`map_stage`, `shuffle_sort_stage` e `reduce_stage`), separando tokens por espaço em branco (`split()`) sem alterar maiúsculas/minúsculas e ordenando por contagem decrescente e palavra crescente (`word,count`).
-- **Alternativas consideradas:** Contagem direta via `collections.Counter` sem separação explícita das fases Map, Shuffle/Sort e Reduce, ou normalização de caixa que alterasse a grafia original.
-- **Por que a escolha:** Torna explícitas as etapas clássicas do MapReduce no código e respeita a regra de preservação de caixa e ordenação.
-- **Limitações e riscos:** Execução local em processo único não simula partição física em múltiplos nós de DataNode/TaskTracker do HDFS.
-- **O que mudaria em outro cenário:** Em cluster Hadoop/Spark distribuído, eu executaria o job paralelizado em partições de blocos (ex.: 128 MB) com replicação (ex.: 3x) no armazenamento distribuído.
-- **Validação da execução:** Executado `./run.sh wordcount --input data/amostra/titles.txt --output .tmp_out/wordcount/wordcount.csv` e conferida a ordenação por frequência decrescente e ordem alfabética crescente em empates.
-
-## Estágio `api`
-
-- **Problema:** Disponibilizar via HTTP os artefatos consolidados do pipeline em modo somente leitura, com respostas JSON em UTF-8 e chaves ordenadas.
-- **Escolha:** Implementar serviço HTTP concorrente com `ThreadingHTTPServer` (`0.0.0.0`, porta configurável via `--port`, padrão `8000`), carregando na inicialização `revenue_by_category.csv`, `top_categories.csv`, `dashboard_dataset.csv` e `pipeline_summary.json` sem gravar arquivos em disco.
-- **Alternativas consideradas:** Recalcular o pipeline inteiro a cada requisição HTTP ou usar framework web externo não listado no ambiente.
-- **Por que a escolha:** Carregar os artefatos na inicialização garante respostas rápidas, leitura em memória e aderência estrita ao comportamento somente leitura sem dependência de rede ou AWS.
-- **Limitações e riscos:** Como os arquivos são lidos na inicialização, atualizações posteriores nos CSVs/JSON exigem reiniciar o serviço; o servidor HTTP padrão é adequado para consulta local/acadêmica e não substitui um servidor de produção com TLS/reverse proxy.
-- **O que mudaria em outro cenário:** Em produção, eu adicionaria recarga controlada/versionada de artefatos, autenticação, métricas e execução atrás de um reverse proxy/load balancer.
-- **Validação da execução:** Testado `./run.sh api` em porta local validando `GET /health` (`200`), `GET /receita-por-categoria` (`200`), `GET /top-categorias` (`200`), `GET /resumo` (`200`), rota inexistente (`404`) e método `POST` (`405`).
