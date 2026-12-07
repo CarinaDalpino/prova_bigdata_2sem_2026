@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import csv
@@ -44,19 +45,55 @@ def _load_top_categorias(path: Path) -> list[dict[str, object]]:
     return items
 
 
+
 def load_artifacts(input_dir: Path) -> dict[str, object]:
-    base = input_dir if input_dir.is_dir() else input_dir.parent
-    receita_list = _load_receita_por_categoria(base / "revenue_by_category.csv")
-    receita_map = {item["category"]: item for item in receita_list}
-    top_list = _load_top_categorias(base / "dashboard_dataset.csv")
-    resumo_data = json.loads((base / "pipeline_summary.json").read_text(encoding="utf-8"))
+    if not input_dir.exists() or not input_dir.is_dir():
+        raise FileNotFoundError(
+            f"Diretorio de entrada invalido: {input_dir}"
+        )
+
+    base = input_dir
+
+    required_files = [
+        "revenue_by_category.csv",
+        "top_categories.csv",
+        "dashboard_dataset.csv",
+        "pipeline_summary.json",
+    ]
+
+    missing_files = [
+        filename
+        for filename in required_files
+        if not (base / filename).is_file()
+    ]
+
+    if missing_files:
+        raise FileNotFoundError(
+            f"Arquivos obrigatorios nao encontrados em {base}: "
+            + ", ".join(missing_files)
+        )
+
+    receita_list = _load_receita_por_categoria(
+        base / "revenue_by_category.csv"
+    )
+    receita_map = {
+        item["category"]: item for item in receita_list
+    }
+    top_list = _load_top_categorias(
+        base / "dashboard_dataset.csv"
+    )
+    resumo_data = json.loads(
+        (base / "pipeline_summary.json").read_text(
+            encoding="utf-8"
+        )
+    )
+
     return {
         "receita_list": receita_list,
         "receita_map": receita_map,
         "top_list": top_list,
         "resumo": resumo_data,
     }
-
 
 def run_api(input_path: Path, output_path: Path | None = None, port: int = 8000) -> None:
     state = load_artifacts(input_path)
