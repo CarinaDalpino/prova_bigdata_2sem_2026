@@ -102,15 +102,44 @@ O dimensionamento seria baseado em métricas observáveis, como quantidade de ev
 
 
 
-## 3. Riscos éticos e de privacidade
+## 3. Sistema de arquivos distribuído — HDFS
 
-### 3.1 Dados que exigem proteção
+O Hadoop Distributed File System (HDFS) é um sistema de arquivos distribuído projetado para armazenar grandes volumes de dados em diferentes máquinas de um cluster.
+
+Seu funcionamento é baseado na divisão dos arquivos em blocos, distribuídos entre os nós de armazenamento. Essa arquitetura permite ampliar a capacidade de armazenamento e oferece tolerância a falhas por meio da replicação dos blocos.
+
+Os principais componentes são:
+
+- **NameNode:** gerencia os metadados, a estrutura de diretórios e a localização dos blocos.
+- **DataNode:** armazena os blocos de dados e atende às operações de leitura e escrita.
+
+No contexto da MercadoFacil, o HDFS poderia armazenar o histórico crescente de eventos, produtos e avaliações, permitindo que os dados fossem acessados por ferramentas de processamento distribuído, como o Apache Spark.
+
+Embora o projeto atual utilize arquivos locais e armazenamento de objetos na nuvem, o HDFS representa uma alternativa de arquitetura para ambientes Hadoop. O Amazon S3, por sua vez, oferece armazenamento distribuído de objetos, mas não é um sistema HDFS.
+
+### Exemplo de dimensionamento da escala
+
+Considerando um cenário hipotético de crescimento:
+
+- 1 milhão de eventos por dia;
+- tamanho médio de 1 KB por evento;
+- aproximadamente 1 GB de dados por dia;
+- aproximadamente 30 GB em 30 dias, sem considerar compressão;
+- aproximadamente 90 GB em 90 dias, sem considerar compressão.
+
+Em um cluster HDFS com fator de replicação 3, o armazenamento físico necessário para 90 GB de dados seria aproximadamente 270 GB, desconsiderando metadados e outros custos operacionais.
+
+Esses valores são estimativas ilustrativas para demonstrar o dimensionamento. Não representam medições da amostra atual da MercadoFacil.
+
+## 4. Riscos éticos e de privacidade
+
+### 4.1 Dados que exigem proteção
 
 O projeto MercadoFacil utiliza diferentes informações que exigem cuidados relacionados à privacidade dos consumidores. Entre elas estão os identificadores de usuários (`user_id`), o histórico de visualizações de produtos, adições ao carrinho, compras e horários das interações registrados no campo `ts`.
 
 As avaliações também merecem atenção, principalmente o campo `text`, pois os consumidores podem inserir espontaneamente informações pessoais nos comentários. Embora identificadores como `user_id` não sejam necessariamente dados pessoais sensíveis, podem permitir a identificação de uma pessoa quando associados a outras informações.
 
-### 3.2 Riscos éticos e de privacidade identificados
+### 4.2 Riscos éticos e de privacidade identificados
 
 Um dos principais riscos é a exposição dos identificadores dos consumidores, permitindo relacionar diferentes interações a uma mesma pessoa. A combinação de histórico de navegação, compras e horários pode revelar hábitos de consumo, preferências e padrões de comportamento.
 
@@ -118,7 +147,7 @@ Outro risco está relacionado ao vazamento de avaliações que contenham informa
 
 Por isso, o tratamento dos dados deve considerar a privacidade dos usuários durante todas as etapas do pipeline, desde a ingestão até a disponibilização das informações para análise.
 
-### 3.3 Base normativa — Lei Geral de Proteção de Dados (LGPD)
+### 4.3 Base normativa — Lei Geral de Proteção de Dados (LGPD)
 
 A principal referência normativa é a Lei nº 13.709/2018, conhecida como Lei Geral de Proteção de Dados Pessoais (LGPD), que estabelece regras para o tratamento de dados pessoais no Brasil.
 
@@ -132,7 +161,7 @@ O artigo 6º apresenta princípios que devem orientar o tratamento dos dados, en
 
 O artigo 7º estabelece as hipóteses legais que autorizam o tratamento de dados pessoais, enquanto o artigo 46 determina a adoção de medidas de segurança técnicas e administrativas para proteger essas informações.
 
-### 3.4 Medidas técnicas e administrativas de proteção
+### 4.4 Medidas técnicas e administrativas de proteção
 
 Para reduzir os riscos identificados, adotaria as seguintes medidas:
 
