@@ -24,6 +24,38 @@ Este documento registra como ferramentas de Inteligência Artificial foram utili
    * **Contexto:** Conferência da separação explícita entre `map_stage`, `shuffle_sort_stage` e `reduce_stage`, verificação do round-trip `parse_catalog` / `print_catalog`, criação de testes unitários em `tests/` e limpeza de metadados `:Zone.Identifier` no WSL 2.
    * **Uso da IA:** Apoio na revisão das funções, escrita de testes automatizados e estruturação da documentação.
 
+## 6. Revisão final da infraestrutura AWS, evidências e documentação (08/12/2026)
+
+* **Ferramenta/modelo:** ChatGPT — GPT-6.
+* **Etapa:** revisão final da documentação em nuvem, conferência das evidências AWS e validação do encerramento da infraestrutura.
+
+### Perguntas literais realizadas
+
+* "1. Acrescente ao nuvem.md uma frase explicando que as consultas do Athena de 07 e 08/12 foram feitas em uma sessão posterior, com a infraestrutura recriada, para que as datas dos prints façam sentido."
+* "pode fazer direto pelo terminal"
+* "Depois disso, para finalizar - Terminar o USO_DE_IA.md, com a pergunta literal, o que você aproveitou ou descartou e como validou. Inclua esta sessão."
+
+### O que foi aproveitado
+
+* A orientação para esclarecer no `aws-lab/nuvem.md` que as consultas do Athena registradas em 07 e 08/12 ocorreram em uma sessão posterior, após a recriação da infraestrutura AWS, e que a infraestrutura foi destruída novamente depois da coleta das evidências.
+* A orientação para separar as alterações das evidências da alteração da documentação, facilitando a organização dos commits.
+* As orientações de conferência do estado do Terraform e das alterações do Git.
+
+### O que foi descartado
+
+* A segunda evidência `05-athena-gold-query2.png`, cuja exclusão foi confirmada como intencional.
+* Orientações de organização que não correspondiam ao estado atualizado dos arquivos.
+* Não foram consideradas válidas alterações sem conferência do resultado no terminal.
+
+### Como foi validado
+
+* A execução de `terraform destroy` terminou com a mensagem `Destroy complete! Resources: 5 destroyed.`
+* A execução de `terraform state list` não apresentou recursos restantes.
+* A região AWS foi conferida como `us-east-1`.
+* O `git diff -- aws-lab/nuvem.md` confirmou a inclusão da explicação sobre as datas das consultas Athena.
+* O comando `git diff --check` terminou sem mensagens, não identificando problemas de espaços em branco.
+* O `git diff --stat -- aws-lab/evidencias/` confirmou nove imagens modificadas e uma imagem excluída.
+
 ## Reflexão final
 
 * **Onde a IA ajudou mais:** acelerar a leitura de stack traces (Docker, OpenJDK 17, Spark Stream e Spark SQL), sugerir testes unitários objetivos (como a propriedade de round-trip do catálogo NoSQL e as etapas do WordCount) e organizar comandos repetitivos de terminal e Git.
