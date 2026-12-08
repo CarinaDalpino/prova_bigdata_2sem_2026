@@ -64,16 +64,15 @@ resource "aws_glue_job" "etl_job" {
   timeout           = 30
 
   default_arguments = {
-    "--job-language"              = "python"
-    "--enable-metrics"            = "true"
-    "--enable-spark-ui"           = "true"
-    "--TempDir"                   = "s3://${var.bucket_name}/tmp/glue/"
-    "--bucket_name"               = var.bucket_name
-    "--raw_prefix"                = "raw"
-    "--silver_prefix"             = "silver"
-    "--gold_prefix"               = "gold"
-    "--quarantine_prefix"         = "quarentena"
-    "--additional-python-modules" = ""
+    "--job-language"      = "python"
+    "--enable-metrics"    = "true"
+    "--enable-spark-ui"   = "true"
+    "--TempDir"           = "s3://${var.bucket_name}/tmp/glue/"
+    "--bucket_name"       = var.bucket_name
+    "--raw_prefix"        = "raw"
+    "--silver_prefix"     = "silver"
+    "--gold_prefix"       = "gold"
+    "--quarantine_prefix" = "quarentena"
   }
 }
 
@@ -89,5 +88,21 @@ resource "aws_glue_crawler" "gold_crawler" {
   schema_change_policy {
     update_behavior = "UPDATE_IN_DATABASE"
     delete_behavior = "DEPRECATE_IN_DATABASE"
+  }
+}
+
+# Esvazia o bucket antes da exclusão da stack no terraform destroy.
+# A dependência faz esta rotina ser destruída antes do CloudFormation.
+resource "terraform_data" "empty_bucket_before_destroy" {
+  input = {
+    bucket_name = var.bucket_name
+    aws_region  = var.aws_region
+  }
+
+  depends_on = [aws_cloudformation_stack.data_lake_bucket]
+
+  provisioner "local-exec" {
+    when    = destroy
+    command = "aws s3 rm s3://${self.input.bucket_name} --recursive --region ${self.input.aws_region}"
   }
 }
