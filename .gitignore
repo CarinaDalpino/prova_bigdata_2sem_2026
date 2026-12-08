@@ -32,3 +32,7 @@ credentials
 *:Zone.Identifier
 .tmp_*/
 .pytest_cache/
+aws-lab/infra/*.backup-*
+
+.venv.quebrado/
+aws-lab/infra/.terraform.quebrado/
