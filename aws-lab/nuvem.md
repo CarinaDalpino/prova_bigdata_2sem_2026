@@ -116,6 +116,19 @@ Nesta execução, o layout particionado levou 59 ms a mais. Portanto, não foi o
 
 A comparação foi realizada sobre os dados disponíveis no ambiente de laboratório e não representa uma garantia de desempenho para outros volumes ou cargas de trabalho.
 
+As consultas do Athena registradas nas evidências de 07 e 08/12 foram executadas em uma sessão posterior, após a infraestrutura AWS ter sido recriada. Após a coleta dessas evidências, a infraestrutura foi destruída novamente.
+
+**Evidência da execução do Glue Job (print 04).** A captura registra o
+resultado `SUCCEEDED`, com tempo de execução de 180 segundos e `Error: null`.
+Entretanto, a imagem não contém o relógio do sistema nem o nome do job,
+impossibilitando identificar o horário exato da execução. A evidência 03
+registra o envio dos dados ao S3 em 06/12, às 11:17.
+A evidência 02 mostra o Glue Job `mercadofacil-lab-etl` na infraestrutura.
+As evidências 03 e 06 registram, respectivamente, o envio dos dados ao S3 e o encerramento da infraestrutura. Entretanto, como o print 04 não registra data ou horário, não é possível determinar quando exatamente o Glue Job foi executado. A consulta Athena apresentada no print 05, em 08/12, foi
+realizada após a recriação do ambiente e demonstra a disponibilidade dos
+dados Gold nessa sessão posterior, não sendo um registro do horário da execução apresentada no print 04.
+
+
 ## 4. Segurança e menor privilégio
 
 O projeto utiliza a role disponibilizada pelo AWS Learner Lab. Em um ambiente de produção, as permissões devem ser limitadas aos recursos necessários para cada serviço.
