@@ -108,33 +108,65 @@ def run_etl(spark: SparkSession, input_base: str, output_base: str) -> None:
 
     quarantine_events = events_invalid_rules.drop("_rn").unionByName(dup_events, allowMissingColumns=True)
 
-    silver_products = (
+    products_typed = (
         raw_products.withColumn("product_id_clean", F.trim(F.col("product_id").cast("string")))
         .withColumn("category_clean", F.trim(F.col("category").cast("string")))
         .withColumn("brand_clean", F.trim(F.col("brand").cast("string")))
         .withColumn("title_clean", F.trim(F.col("title").cast("string")))
         .withColumn("price_num", F.col("price").cast("double"))
-        .filter(
-            F.col("product_id_clean").isNotNull()
-            & (F.col("product_id_clean") != "")
-            & F.col("category_clean").isNotNull()
-            & (F.col("category_clean") != "")
-            & F.col("price_num").isNotNull()
-            & (F.col("price_num") >= 0.0)
+    )
+
+    products_reason = (
+        F.when(
+            F.col("product_id_clean").isNull()
+            | (F.col("product_id_clean") == "")
+            | F.col("category_clean").isNull()
+            | (F.col("category_clean") == ""),
+            F.lit("campo_obrigatorio_nulo_ou_vazio"),
         )
-        .dropDuplicates(["product_id_clean"])
-        .select(
-            F.col("product_id_clean").alias("product_id"),
-            F.col("category_clean").alias("category"),
-            F.col("brand_clean").alias("brand"),
-            F.col("title_clean").alias("title"),
-            F.round(F.col("price_num"), 2).alias("price"),
+        .when(
+            F.col("price_num").isNull() | (F.col("price_num") < 0.0),
+            F.lit("tipo_ou_valor_invalido_price"),
         )
+        .otherwise(F.lit(None))
+    )
+
+    products_flagged = products_typed.withColumn("motivo_rejeicao", products_reason)
+    products_valid = products_flagged.filter(F.col("motivo_rejeicao").isNull())
+    products_invalid = products_flagged.filter(F.col("motivo_rejeicao").isNotNull())
+
+    product_window = Window.partitionBy("product_id_clean").orderBy(
+        F.col("price_num").desc(),
+        F.col("category_clean").asc(),
+        F.coalesce(F.col("brand_clean"), F.lit("")).asc(),
+        F.coalesce(F.col("title_clean"), F.lit("")).asc(),
+    )
+    products_ranked = products_valid.withColumn(
+        "_rn", F.row_number().over(product_window)
+    )
+
+    silver_products = products_ranked.filter(F.col("_rn") == 1).select(
+        F.col("product_id_clean").alias("product_id"),
+        F.col("category_clean").alias("category"),
+        F.col("brand_clean").alias("brand"),
+        F.col("title_clean").alias("title"),
+        F.round(F.col("price_num"), 2).alias("price"),
+    )
+
+    dup_products = (
+        products_ranked.filter(F.col("_rn") > 1)
+        .drop("_rn")
+        .withColumn("motivo_rejeicao", F.lit("duplicata_product_id"))
+    )
+
+    quarantine_products = products_invalid.unionByName(
+        dup_products, allowMissingColumns=True
     )
 
     silver_events.write.mode("overwrite").parquet(f"{output_base.rstrip('/')}/silver/events")
     silver_products.write.mode("overwrite").parquet(f"{output_base.rstrip('/')}/silver/products")
     quarantine_events.write.mode("overwrite").parquet(f"{output_base.rstrip('/')}/quarentena/events")
+    quarantine_products.write.mode("overwrite").parquet(f"{output_base.rstrip('/')}/quarentena/products")
 
     events_for_gold = silver_events.withColumnRenamed("price", "event_price")
     products_for_gold = silver_products.withColumnRenamed("price", "product_price")
